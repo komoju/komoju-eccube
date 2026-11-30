@@ -193,9 +193,7 @@ class SessionReturnController extends AbstractController
         // nothing submitted, or the cart/checkout guard with nothing paid. Close the
         // session; the release below reopens checkout once nothing on it can be paid.
         $paymentAbsent = array_key_exists('payment', $session) && $session['payment'] === null;
-        $unpaid = $retire
-            ? $paymentAbsent || in_array($session['payment']['status'] ?? null, \Plugin\Komoju42\Service\PendingReservationService::DEAD_PAYMENT_STATUSES, true)
-            : $paymentAbsent;
+        $unpaid = $retire ? $this->reservations->paymentDeadOrAbsent($session) : $paymentAbsent;
         if((!$browserOnly || $retire) && $browserAuthorized && ($session['status'] ?? null) === 'pending'
             && $unpaid && $Order->getOrderStatus()->getId() == OrderStatus::PENDING){
             $closed = $this->reservations->closeSession($komoju_client, $session_id, $Order->getId());

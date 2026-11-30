@@ -67,6 +67,23 @@ class PendingReservationService
     }
 
     /**
+     * True when nothing can still move money on this payment: it is absent, or in
+     * a terminal dead status. 'pending' (including mid-3DS or a wallet app the
+     * customer hasn't confirmed yet) is deliberately NOT dead: callers must never
+     * ask KOMOJU to close a session, or treat its reservation as releasable, while
+     * a payment could still succeed.
+     */
+    public function paymentDeadOrAbsent(array $session): bool
+    {
+        if (!array_key_exists('payment', $session)) {
+            return false;
+        }
+        $payment = $session['payment'];
+        return $payment === null
+            || (is_array($payment) && in_array($payment['status'] ?? null, self::DEAD_PAYMENT_STATUSES, true));
+    }
+
+    /**
      * True when nothing on this session can still take money: the session is
      * closed (cancelled, completed, or expired) and its payment is absent or dead.
      * KOMOJU only ever replaces a session payment, so a null payment means none exists.
@@ -76,12 +93,7 @@ class PendingReservationService
         $status = $session['status'] ?? null;
         $closed = in_array($status, ['cancelled', 'completed'], true)
             || ($status === 'pending' && ($session['expired'] ?? false) === true);
-        if (!$closed || !array_key_exists('payment', $session)) {
-            return false;
-        }
-        $payment = $session['payment'];
-        return $payment === null
-            || (is_array($payment) && in_array($payment['status'] ?? null, self::DEAD_PAYMENT_STATUSES, true));
+        return $closed && $this->paymentDeadOrAbsent($session);
     }
 
     /**

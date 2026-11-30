@@ -296,13 +296,13 @@ class OrderControllerTest extends TestCase
         $this->assertSame(OrderStatus::CANCEL, $order->getOrderStatus()->getId());
     }
 
-    public function testReleaseWaitsForWebhookWhilePaymentIsInFlight()
+    /** Never ask KOMOJU to close a session whose payment might still succeed, even on an explicit admin release. */
+    public function testReleaseNeverAttemptsToCloseInFlightPayment()
     {
         [$order, $attempt] = $this->arrangePendingOrder();
-        $this->komojuClient->method('cancelSession')->willReturn(['id' => 'sess_1', 'status' => 'cancelled', 'payment' => ['status' => 'pending']]);
-        $this->komojuClient->method('getSession')->willReturnOnConsecutiveCalls(
-            ['id' => 'sess_1', 'status' => 'pending', 'expired' => false, 'payment' => ['status' => 'pending']],
-            ['id' => 'sess_1', 'status' => 'cancelled', 'payment' => ['status' => 'pending']]
+        $this->komojuClient->expects($this->never())->method('cancelSession');
+        $this->komojuClient->method('getSession')->willReturn(
+            ['id' => 'sess_1', 'status' => 'pending', 'expired' => false, 'payment' => ['status' => 'pending']]
         );
         $this->stockProcessor->expects($this->never())->method('rollback');
 

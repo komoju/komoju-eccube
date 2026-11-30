@@ -357,7 +357,7 @@ class OrderController extends AbstractController{
             $client = $this->client_factory->create($config['secret_key']);
             $session = $this->reservations->fetchSession($client, $sessionId);
             if(($session['status'] ?? null) === 'pending' && ($session['expired'] ?? false) !== true
-                && !$this->paymentTaken($session)){
+                && $this->reservations->paymentDeadOrAbsent($session)){
                 $session = $this->reservations->closeSession($client, $sessionId, $Order->getId())
                     ?? $this->reservations->fetchSession($client, $sessionId);
             }
