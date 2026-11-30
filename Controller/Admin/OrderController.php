@@ -355,20 +355,20 @@ class OrderController extends AbstractController{
         try {
             $config = $this->config_service->getConfigData($Order);
             $client = $this->client_factory->create($config['secret_key']);
-            $session = $this->fetchSession($client, $sessionId);
+            $session = $this->reservations->fetchSession($client, $sessionId);
             if(($session['status'] ?? null) === 'pending' && ($session['expired'] ?? false) !== true
-                && !$this->paymentTaken($session)){
+                && $this->reservations->paymentDeadOrAbsent($session)){
                 $session = $this->reservations->closeSession($client, $sessionId, $Order->getId())
-                    ?? $this->fetchSession($client, $sessionId);
+                    ?? $this->reservations->fetchSession($client, $sessionId);
             }
             if($this->paymentTaken($session)){
                 $this->log_service->writeLog("releaseReservation", $Order->getId(), "not released: KOMOJU payment is " . $session['payment']['status'], true);
                 $this->addError('komoju_payment.admin.order.error.release_paid', 'admin');
             }elseif(!$this->reservations->isReleasable($session)){
-                $this->log_service->writeLog("releaseReservation", $Order->getId(), "cancellation requested; waiting for KOMOJU to cancel the payment", true);
+                $this->log_service->writeLog("releaseReservation", $Order->getId(), "cancellation requested; waiting for KOMOJU to cancel the payment (session_id=$sessionId)", true);
                 $this->addWarning('komoju_payment.admin.order.release_waiting', 'admin');
             }elseif($this->reservations->cancel($attempt, $Order)){
-                $this->log_service->writeLog("releaseReservation", $Order->getId(), "released by shop: stock and points restored", true);
+                $this->log_service->writeLog("releaseReservation", $Order->getId(), "released by shop: stock and points restored (session_id=$sessionId)", true);
                 $this->addSuccess('komoju_payment.admin.order.release_success', 'admin');
             }else{
                 // Another request finalized or released the order first.
@@ -380,15 +380,6 @@ class OrderController extends AbstractController{
             $this->addError('komoju_payment.admin.order.error.release_failed', 'admin');
         }
         return $this->redirectToRoute('admin_order_edit', ['id' => $Order->getId()]);
-    }
-
-    private function fetchSession($client, $sessionId){
-        $session = $client->getSession($sessionId);
-        if($client->getStatusCode() != 200 || !is_array($session)
-            || (isset($session['id']) && $session['id'] !== $sessionId)){
-            throw new \RuntimeException('KOMOJU session lookup failed: code=' . $client->getStatusCode());
-        }
-        return $session;
     }
 
     private function paymentTaken(array $session){

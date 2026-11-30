@@ -3,6 +3,7 @@
 namespace Plugin\Komoju42\Service;
 
 use Doctrine\ORM\EntityManagerInterface;
+use Plugin\Komoju42\Entity\KomojuLog;
 use Plugin\Komoju42\Entity\KomojuOrder;
 use Eccube\Entity\Master\OrderStatus;
 use Eccube\Service\OrderStateMachine;
@@ -22,6 +23,8 @@ class WebhookService{
     protected $point_processor;
     protected $stock_reduce_processor;
     protected $mailService;
+    protected $reservations;
+    protected $mailExService;
 
 
     public function __construct(
@@ -31,7 +34,9 @@ class WebhookService{
         \Eccube\Service\PurchaseFlow\PurchaseFlow $shoppingPurchaseFlow,
         PointProcessor $pointProcessor,
         StockReduceProcessor $stockReduceProcessor,
-        MailService $mailService
+        MailService $mailService,
+        PendingReservationService $pendingReservationService,
+        MailExService $mailExService
     ){
         $this->entityManager = $entityManager;
         $this->komoju_order_repo = $this->entityManager->getRepository(KomojuOrder::class);
@@ -41,6 +46,8 @@ class WebhookService{
         $this->point_processor = $pointProcessor;
         $this->stock_reduce_processor = $stockReduceProcessor;
         $this->mailService = $mailService;
+        $this->reservations = $pendingReservationService;
+        $this->mailExService = $mailExService;
     }
 
     private function commitPurchaseFlow($order){
@@ -54,7 +61,12 @@ class WebhookService{
         return false;
     }
 
-    private function validateAttempt($komoju_order, $object, $tag){
+    /**
+     * $sessionRetry admits a payment other than the bound one when the event names
+     * this attempt's session: KOMOJU accepts a new payment on the same session after
+     * an earlier one failed or was cancelled. Only money-taking events may use it.
+     */
+    private function validateAttempt($komoju_order, $object, $tag, $sessionRetry = false){
         $data = $object->data;
         $order = $komoju_order->getOrder();
         $orderId = $order ? $order->getId() : 0;
@@ -62,7 +74,9 @@ class WebhookService{
         $storedPayment = $komoju_order->getKomojuPaymentId();
         $eventPayment = isset($data->id) ? (string)$data->id : '';
 
-        if(!empty($storedPayment) && !hash_equals((string)$storedPayment, $eventPayment)){
+        if(!empty($storedPayment) && !hash_equals((string)$storedPayment, $eventPayment)
+            && !($sessionRetry && !empty($storedSession) && isset($data->session)
+                && hash_equals((string)$storedSession, (string)$data->session))){
             return $this->rejectAttempt($tag, $orderId, 'payment');
         }
 
@@ -232,7 +246,7 @@ class WebhookService{
             return;
         }
         $order = $attempt->getOrder();
-        if(!$order || !$this->validateAttempt($attempt, $object, 'authorized')){
+        if(!$order || !$this->validateAttempt($attempt, $object, 'authorized', true)){
             return;
         }
 
@@ -242,10 +256,12 @@ class WebhookService{
             $this->entityManager->lock($attempt, \Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
             $this->entityManager->refresh($order);
             $this->entityManager->refresh($attempt);
+            $previousPayment = $attempt->getKomojuPaymentId();
             if($attempt->getCanceledAt() || $order->getOrderStatus()->getId() == OrderStatus::CANCEL
-                || !$this->bindPaymentId($attempt, $paymentId)){
+                || !$this->bindSessionPayment($attempt, $paymentId)){
                 return false;
             }
+            $this->logSupersededPayment($order, $previousPayment, $paymentId);
             if(isset($object->data->payment_details->type)){
                 $attempt->setType($object->data->payment_details->type);
             }
@@ -281,7 +297,7 @@ class WebhookService{
         if($attempt->isCaptured() && !$order){
             return;
         }
-        if(!$this->validateAttempt($attempt, $object, 'captured')){
+        if(!$this->validateAttempt($attempt, $object, 'captured', true)){
             return;
         }
 
@@ -302,6 +318,7 @@ class WebhookService{
             if($order){
                 $status = $order->getOrderStatus()->getId();
                 if($attempt->isCaptured()
+                    && (empty($attempt->getKomojuPaymentId()) || hash_equals((string)$attempt->getKomojuPaymentId(), (string)$paymentId))
                     && !in_array($status, [OrderStatus::PENDING, OrderStatus::PROCESSING, OrderStatus::NEW])){
                     return 'noop';
                 }
@@ -309,9 +326,13 @@ class WebhookService{
                     return false;
                 }
             }
-            if(!$this->bindPaymentId($attempt, $paymentId)
+            $previousPayment = $attempt->getKomojuPaymentId();
+            if(!$this->bindSessionPayment($attempt, $paymentId)
                 || !$this->claimCaptured($attempt, $capturedAt, $capturedAmount)){
                 return false;
+            }
+            if($order){
+                $this->logSupersededPayment($order, $previousPayment, $paymentId);
             }
             if(isset($object->data->payment_details->type)){
                 $attempt->setType($object->data->payment_details->type);
@@ -340,8 +361,14 @@ class WebhookService{
         if(!$result){
             // The order was cancelled or its stock released before this capture
             // (e.g. a payment racing a session cancellation). Surface it for refund.
-            $this->log_service->writeLog("webhook[captured]", $order ? $order->getId() : 0,
-                "captured payment $paymentId not applied: order attempt is closed; review and refund in KOMOJU", true);
+            $message = "captured payment $paymentId not applied: order attempt is closed; review and refund in KOMOJU";
+            $orderId = $order ? $order->getId() : 0;
+            $alreadyReported = $order && $this->entityManager->getRepository(KomojuLog::class)
+                ->findOneBy(['order_id' => (string)$orderId, 'msg' => $message]);
+            $this->log_service->writeLog("webhook[captured]", $orderId, $message, true);
+            if($order && !$alreadyReported){
+                $this->notifyShopOfUnappliedPayment($order, (string)$paymentId, $capturedAmount, $object->data->currency ?? null);
+            }
             return;
         }
         if(!$order){
@@ -353,6 +380,20 @@ class WebhookService{
             $this->entityManager->flush();
         }
         $this->log_service->writeLog("webhook[captured]", $order->getId(), "payment captured", true);
+    }
+
+    /**
+     * Email the shop once per unapplied payment (redelivered webhooks find the log
+     * row and skip). A mail failure is logged, never thrown: a 500 would make
+     * KOMOJU redeliver without changing anything.
+     */
+    private function notifyShopOfUnappliedPayment($order, string $paymentId, $amount, $currency){
+        try {
+            $this->mailExService->sendUnappliedPaymentMail($order, $paymentId, $amount, $currency);
+        } catch (\Throwable $e) {
+            log_error($e);
+            $this->log_service->writeLog("webhook[captured]", $order->getId(), "shop notification for payment $paymentId failed: " . $e->getMessage(), true);
+        }
     }
 
     public function paymentCanceled($object){ $this->handleCancelEvent($object, 'canceled', 'payment cancelled'); }
@@ -388,8 +429,11 @@ class WebhookService{
             $this->log_service->writeLog("webhook[$tag]", 0, "no EC-CUBE order for payment: $paymentId");
             return;
         }
+        if(!$this->sessionCannotBePaid($attempt, $order, $tag)){
+            return;
+        }
         if($this->cancelOrder($attempt, $paymentId)){
-            $this->log_service->writeLog("webhook[$tag]", $order->getId(), $message, true);
+            $this->log_service->writeLog("webhook[$tag]", $order->getId(), "$message (payment_id=$paymentId)", true);
         }
     }
     public function paymentUpdated($object){
@@ -404,9 +448,41 @@ class WebhookService{
         }
         $status = $object->data->status;
         if(in_array($status, ["expired", "cancelled"])){
-            if($this->cancelOrder($komoju_order, (string)$object->data->id) && ($order = $komoju_order->getOrder())){
+            $order = $komoju_order->getOrder();
+            if($order && !$this->sessionCannotBePaid($komoju_order, $order, 'updated')){
+                return;
+            }
+            if($this->cancelOrder($komoju_order, (string)$object->data->id) && $order){
                 $this->log_service->writeLog("webhook[updated]", $order->getId(), "payment status changed to $status", true);
             }
+        }
+    }
+
+    /**
+     * A payment ending does not end its session: the customer can still pay again
+     * on it. Cancel only once KOMOJU shows nothing on the session can be paid; the
+     * retry's webhook, the customer's return, or komoju:payments:reconcile settles
+     * the order otherwise. A failed lookup throws so KOMOJU redelivers the event.
+     */
+    private function sessionCannotBePaid($attempt, $order, $tag): bool{
+        $sessionId = $attempt->getKomojuSessionId();
+        if(empty($sessionId) || $attempt->getCanceledAt() || $attempt->isCaptured()
+            || $order->getOrderStatus()->getId() == OrderStatus::PAID || !$this->isCurrentAttempt($attempt)){
+            // Legacy attempt without a session, or one cancelOrder() rejects under lock.
+            return true;
+        }
+        $session = $this->reservations->sessionFor($order, (string)$sessionId);
+        if($this->reservations->isReleasable($session)){
+            return true;
+        }
+        $this->log_service->writeLog("webhook[$tag]", $order->getId(), "kept: session can still be paid (session="
+            . ($session['status'] ?? 'unknown') . ", payment=" . ($session['payment']['status'] ?? 'none') . ")");
+        return false;
+    }
+
+    private function logSupersededPayment($order, $previousPayment, $paymentId){
+        if(!empty($previousPayment) && !hash_equals((string)$previousPayment, (string)$paymentId)){
+            $this->log_service->writeLog("webhook", $order->getId(), "payment $previousPayment superseded by $paymentId on the same session", true);
         }
     }
     private function cancelOrder($attempt, $paymentId): bool{

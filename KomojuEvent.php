@@ -163,6 +163,13 @@ class KomojuEvent implements EventSubscriberInterface{
             $event->setParameter("komoju_captured_basis", $captured_basis);
             $event->setParameter("order_canceled", $order_canceled);
             $event->setParameter("komoju_releasable", $releasable);
+            // The release button acts on the latest attempt only; the timeline below
+            // can still show an earlier attempt's "stock restored" entry. Name which
+            // attempt and method the button is about so the two are not read as one.
+            if($releasable){
+                $event->setParameter("komoju_attempt_number", $this->entityManager->getRepository(KomojuOrder::class)->count(['Order' => $Order]));
+                $event->setParameter("komoju_payment_method_name", $Order->getPayment()->getMethod());
+            }
 
             $event->setParameter("komoju_dashboard_link", $this->getKomojuDashboardLink($komoju_order->getKomojuPaymentId()));
             $event->setParameter('REFUND_FULL_OPTION',  $refund_full_option);

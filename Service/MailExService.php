@@ -103,4 +103,27 @@ class MailExService extends MailService{
 
         return $message;
     }
+
+    /**
+     * Tell the shop that KOMOJU took money it could not apply to the order (the
+     * order was cancelled, or another payment on it was accepted), so the shop can
+     * refund or contact the customer before the customer asks. Plain text to the
+     * shop's order address; no mail history, as nothing went to the customer.
+     */
+    public function sendUnappliedPaymentMail($Order, string $paymentId, $amount, $currency){
+        $params = [
+            '%order_no%' => (string)($Order->getOrderNo() ?: $Order->getId()),
+            '%payment_id%' => $paymentId,
+            '%amount%' => $amount === null ? '-' : number_format((int)$amount),
+            '%currency%' => strtoupper((string)$currency),
+        ];
+        $message = (new Email())
+            ->subject('[' . $this->BaseInfo->getShopName() . '] ' . trans('komoju_payment.mail.unapplied_payment.subject', $params))
+            ->from(new Address($this->BaseInfo->getEmail01(), $this->BaseInfo->getShopName()))
+            ->to($this->BaseInfo->getEmail01())
+            ->returnPath($this->BaseInfo->getEmail04())
+            ->text(trans('komoju_payment.mail.unapplied_payment.body', $params));
+        $this->mailer->send($message);
+        log_info('KOMOJU unapplied payment mail sent', ['order_id' => $Order->getId(), 'payment_id' => $paymentId]);
+    }
 }

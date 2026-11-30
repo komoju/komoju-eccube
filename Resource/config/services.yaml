@@ -31,6 +31,8 @@ services:
             - '@Eccube\Service\PurchaseFlow\Processor\PointProcessor'
             - '@Eccube\Service\PurchaseFlow\Processor\StockReduceProcessor'
             - '@Eccube\Service\MailService'
+            - '@Plugin\Komoju42\Service\PendingReservationService'
+            - '@plg_Komoju42.service.komoju_mail_service'
     plg_Komoju42.service.komoju_mail_service:
         public: true
         class: Plugin\Komoju42\Service\MailExService
@@ -82,6 +84,9 @@ services:
     Plugin\Komoju42\Repository\:
         resource: '../../Repository/*'
         tags: ['doctrine.repository_service']
+    Plugin\Komoju42\Command\:
+        resource: '../../Command/*'
+        tags: ['console.command']
 
     # FQCN aliases for type-hinted injection
     Plugin\Komoju42\Service\ConfigService: '@plg_Komoju42.service.config'

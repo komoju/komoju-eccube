@@ -67,6 +67,35 @@ trait PaymentAttemptTransitionTrait
         return true;
     }
 
+    /**
+     * Bind a payment that KOMOJU created on this attempt's own session. A session
+     * accepts a new payment after an earlier one failed or was cancelled, so the
+     * attempt follows the newer payment, but never away from a captured or
+     * released attempt. Callers must first verify the payment's session.
+     */
+    private function bindSessionPayment($attempt, $paymentId)
+    {
+        $stored = $attempt->getKomojuPaymentId();
+        if (empty($stored) || hash_equals((string) $stored, (string) $paymentId)) {
+            return $this->bindPaymentId($attempt, $paymentId);
+        }
+        if ($attempt->isCaptured() || $attempt->getCanceledAt()) {
+            return false;
+        }
+        if ($attempt->getId()) {
+            $affected = $this->entityManager->getConnection()->executeStatement(
+                'UPDATE plg_komoju_order SET komoju_payment_id = ? '
+                . 'WHERE id = ? AND komoju_payment_id = ? AND captured_at IS NULL AND canceled_at IS NULL',
+                [$paymentId, $attempt->getId(), $stored]
+            );
+            if ((int) $affected < 1) {
+                return false;
+            }
+        }
+        $attempt->setKomojuPaymentId($paymentId);
+        return true;
+    }
+
     private function claimCaptured($attempt, $capturedAt, $amount)
     {
         if ($attempt->isCaptured()) {

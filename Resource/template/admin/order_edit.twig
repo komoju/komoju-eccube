@@ -143,6 +143,7 @@
                             <div class="col-3">{{ 'komoju_payment.admin.order.actions'|trans }}</div>
                             <div class="col row ml-0">
                                 {% if komoju_releasable %}
+                                    <p class="mb-2">{{ 'komoju_payment.admin.order.release_attempt_notice'|trans({'%number%': komoju_attempt_number, '%method%': komoju_payment_method_name}) }}</p>
                                     <form method="post" action="{{ url('Komoju42_release_reservation', { id : Order.id }) }}" style="display:inline;" onsubmit="return confirm('{{ 'komoju_payment.admin.order.release_action_confirm'|trans|e('js') }}');">
                                         <input type="hidden" name="_token" value="{{ csrf_token('Komoju_release_' ~ Order.id) }}">
                                         <button type="submit" class="btn btn-ec-regular komoju_txn_action_btn">
@@ -218,16 +219,20 @@
                                             <i class="fa fa-undo text-secondary me-1"></i>{{ 'komoju_payment.admin.order.timeline.refund_stock_restored'|trans }}
                                         {% elseif msg starts with 'released by shop' or msg starts with 'payment not completed' %}
                                             <i class="fa fa-undo text-secondary me-1"></i>{{ 'komoju_payment.admin.order.timeline.reservation_released'|trans }}
+                                            {% if 'session_id=' in msg %}<span class="text-muted">{{ 'komoju_payment.admin.order.timeline.session_id_suffix'|trans({'%session_id%': msg|split('session_id=')|last|split(')')|first}) }}</span>{% endif %}
                                         {% elseif msg starts with 'cancellation requested' %}
                                             <i class="fa fa-clock text-secondary me-1"></i>{{ 'komoju_payment.admin.order.timeline.release_waiting'|trans }}
+                                            {% if 'session_id=' in msg %}<span class="text-muted">{{ 'komoju_payment.admin.order.timeline.session_id_suffix'|trans({'%session_id%': msg|split('session_id=')|last|split(')')|first}) }}</span>{% endif %}
                                         {% elseif msg starts with 'captured payment' %}
                                             <i class="fa fa-exclamation-triangle text-danger me-1"></i>{{ 'komoju_payment.admin.order.timeline.capture_after_release'|trans }}
                                         {% elseif msg starts with 'customer cancelled' %}
                                             <i class="fa fa-times-circle text-secondary me-1"></i>{{ 'komoju_payment.admin.order.timeline.customer_cancelled'|trans }}
                                         {% elseif msg starts with 'payment cancelled' %}
                                             <i class="fa fa-times-circle text-danger me-1"></i>{{ 'komoju_payment.admin.order.timeline.cancelled'|trans }}
+                                            {% if 'payment_id=' in msg %}<span class="text-muted">{{ 'komoju_payment.admin.order.timeline.payment_id_suffix'|trans({'%payment_id%': msg|split('payment_id=')|last|split(')')|first}) }}</span>{% endif %}
                                         {% elseif msg starts with 'payment expired' %}
                                             <i class="fa fa-clock text-secondary me-1"></i>{{ 'komoju_payment.admin.order.timeline.expired'|trans }}
+                                            {% if 'payment_id=' in msg %}<span class="text-muted">{{ 'komoju_payment.admin.order.timeline.payment_id_suffix'|trans({'%payment_id%': msg|split('payment_id=')|last|split(')')|first}) }}</span>{% endif %}
                                         {% elseif msg starts with 'payment failed' %}
                                             <i class="fa fa-exclamation-circle text-danger me-1"></i>{{ 'komoju_payment.admin.order.timeline.failed'|trans }}
                                         {% elseif msg starts with 'capture failed' %}

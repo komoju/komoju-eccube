@@ -2,6 +2,7 @@
 
 namespace Tests\Komoju42\Service;
 
+use Plugin\Komoju42\Entity\KomojuLog;
 use Plugin\Komoju42\Entity\KomojuOrder;
 use Plugin\Komoju42\Service\LogService;
 use Plugin\Komoju42\Service\WebhookService;
@@ -11,6 +12,8 @@ use Eccube\Service\MailService;
 use Eccube\Service\OrderStateMachine;
 use Eccube\Service\PurchaseFlow\Processor\PointProcessor;
 use Eccube\Service\PurchaseFlow\Processor\StockReduceProcessor;
+use Plugin\Komoju42\Service\MailExService;
+use Plugin\Komoju42\Service\PendingReservationService;
 use PHPUnit\Framework\TestCase;
 
 class WebhookServiceTest extends TestCase
@@ -24,6 +27,8 @@ class WebhookServiceTest extends TestCase
     private $pointProcessor;
     private $stockReduceProcessor;
     private $mailService;
+    private $reservations;
+    private $mailExService;
     private $service;
 
     protected function setUp(): void
@@ -35,7 +40,13 @@ class WebhookServiceTest extends TestCase
         $this->pointProcessor = $this->createMock(PointProcessor::class);
         $this->stockReduceProcessor = $this->createMock(StockReduceProcessor::class);
         $this->mailService = $this->createMock(MailService::class);
+        $this->mailExService = $this->createMock(MailExService::class);
         $this->komojuOrderRepo = $this->createMock(StubRepository::class);
+        // Session lookups are stubbed per test; isReleasable() keeps its real rule.
+        $this->reservations = $this->getMockBuilder(PendingReservationService::class)
+            ->disableOriginalConstructor()
+            ->onlyMethods(['sessionFor'])
+            ->getMock();
 
         // The refund path performs an atomic compare-and-swap UPDATE via the
         // DBAL connection and logs only when it affects >= 1 row. Default the
@@ -62,7 +73,9 @@ class WebhookServiceTest extends TestCase
             $this->purchaseFlow,
             $this->pointProcessor,
             $this->stockReduceProcessor,
-            $this->mailService
+            $this->mailService,
+            $this->reservations,
+            $this->mailExService
         );
     }
 
@@ -172,7 +185,7 @@ class WebhookServiceTest extends TestCase
                 return $this->createMock(StubRepository::class);
             });
 
-        $this->service = new WebhookService($this->entityManager, $this->orderStateMachine, $this->logService, $this->purchaseFlow, $this->pointProcessor, $this->stockReduceProcessor, $this->mailService);
+        $this->service = new WebhookService($this->entityManager, $this->orderStateMachine, $this->logService, $this->purchaseFlow, $this->pointProcessor, $this->stockReduceProcessor, $this->mailService, $this->reservations, $this->mailExService);
         $this->connection->expects($this->exactly(2))->method('commit');
         $this->purchaseFlow->expects($this->once())->method('commit')->with($eccubeOrder);
         $this->mailService->expects($this->once())->method('sendOrderMail')->with($eccubeOrder)
@@ -227,7 +240,7 @@ class WebhookServiceTest extends TestCase
         $this->purchaseFlow->expects($this->never())->method('commit');
         $this->mailService->expects($this->never())->method('sendOrderMail');
 
-        $this->service = new WebhookService($em, $this->orderStateMachine, $this->logService, $this->purchaseFlow, $this->pointProcessor, $this->stockReduceProcessor, $this->mailService);
+        $this->service = new WebhookService($em, $this->orderStateMachine, $this->logService, $this->purchaseFlow, $this->pointProcessor, $this->stockReduceProcessor, $this->mailService, $this->reservations, $this->mailExService);
 
         $object = $this->makeWebhookObject('pay_1', ['captured_at' => '2024-01-15T10:00:00Z']);
         $this->service->paymentCaptured($object);
@@ -416,7 +429,7 @@ class WebhookServiceTest extends TestCase
         $this->entityManager->method('getRepository')->willReturnCallback(function ($class) use ($statusRepo) {
             return $class === KomojuOrder::class ? $this->komojuOrderRepo : $statusRepo;
         });
-        $this->service = new WebhookService($this->entityManager, $this->orderStateMachine, $this->logService, $this->purchaseFlow, $this->pointProcessor, $this->stockReduceProcessor, $this->mailService);
+        $this->service = new WebhookService($this->entityManager, $this->orderStateMachine, $this->logService, $this->purchaseFlow, $this->pointProcessor, $this->stockReduceProcessor, $this->mailService, $this->reservations, $this->mailExService);
         $this->orderStateMachine->method('can')->willReturn(true);
         $this->orderStateMachine->expects($cancel ? $this->once() : $this->never())->method('apply')
             ->with($order, $cancelled)->willReturnCallback(function ($order, $status) { $order->setOrderStatus($status); });
@@ -497,7 +510,7 @@ class WebhookServiceTest extends TestCase
 
         $this->orderStateMachine->method('can')->willReturn(true);
 
-        $this->service = new WebhookService($this->entityManager, $this->orderStateMachine, $this->logService, $this->purchaseFlow, $this->pointProcessor, $this->stockReduceProcessor, $this->mailService);
+        $this->service = new WebhookService($this->entityManager, $this->orderStateMachine, $this->logService, $this->purchaseFlow, $this->pointProcessor, $this->stockReduceProcessor, $this->mailService, $this->reservations, $this->mailExService);
 
         $object = $this->refundEvent('pay_1', [(object)['id' => 'ref_1', 'amount' => 500]]);
 
@@ -537,7 +550,7 @@ class WebhookServiceTest extends TestCase
 
         $this->orderStateMachine->method('can')->willReturn(true);
 
-        $this->service = new WebhookService($this->entityManager, $this->orderStateMachine, $this->logService, $this->purchaseFlow, $this->pointProcessor, $this->stockReduceProcessor, $this->mailService);
+        $this->service = new WebhookService($this->entityManager, $this->orderStateMachine, $this->logService, $this->purchaseFlow, $this->pointProcessor, $this->stockReduceProcessor, $this->mailService, $this->reservations, $this->mailExService);
 
         $object = $this->refundEvent('pay_1', [
             (object)['id' => 'ref_1', 'amount' => 300],
@@ -583,7 +596,7 @@ class WebhookServiceTest extends TestCase
         $this->orderStateMachine->method('can')->willReturn(true);
         $this->orderStateMachine->expects($this->once())->method('apply');
 
-        $this->service = new WebhookService($this->entityManager, $this->orderStateMachine, $this->logService, $this->purchaseFlow, $this->pointProcessor, $this->stockReduceProcessor, $this->mailService);
+        $this->service = new WebhookService($this->entityManager, $this->orderStateMachine, $this->logService, $this->purchaseFlow, $this->pointProcessor, $this->stockReduceProcessor, $this->mailService, $this->reservations, $this->mailExService);
 
         $object = $this->refundEvent('pay_1', [(object)['id' => 'ref_1', 'amount' => 4080]]);
 
@@ -847,7 +860,7 @@ class WebhookServiceTest extends TestCase
         });
         $this->purchaseFlow->expects($this->never())->method('commit');
         $this->mailService->expects($this->never())->method('sendOrderMail');
-        $service = new WebhookService($em, $this->orderStateMachine, $this->logService, $this->purchaseFlow, $this->pointProcessor, $this->stockReduceProcessor, $this->mailService);
+        $service = new WebhookService($em, $this->orderStateMachine, $this->logService, $this->purchaseFlow, $this->pointProcessor, $this->stockReduceProcessor, $this->mailService, $this->reservations, $this->mailExService);
 
         $object = $this->makeWebhookObject('pay_later_capture', ['captured_at' => '2024-01-15T10:00:00Z']);
         $service->paymentCaptured($object);
@@ -903,7 +916,7 @@ class WebhookServiceTest extends TestCase
         } else {
             $connection->expects($this->never())->method('commit');
         }
-        $service = new WebhookService($em, $this->orderStateMachine, $this->logService, $this->purchaseFlow, $this->pointProcessor, $this->stockReduceProcessor, $this->mailService);
+        $service = new WebhookService($em, $this->orderStateMachine, $this->logService, $this->purchaseFlow, $this->pointProcessor, $this->stockReduceProcessor, $this->mailService, $this->reservations, $this->mailExService);
 
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage('finalization failed');
@@ -943,7 +956,7 @@ class WebhookServiceTest extends TestCase
         $em->method('getRepository')->willReturn($this->komojuOrderRepo);
         $this->purchaseFlow->expects($this->never())->method('commit');
         $this->mailService->expects($this->never())->method('sendOrderMail');
-        $this->service = new WebhookService($em, $this->orderStateMachine, $this->logService, $this->purchaseFlow, $this->pointProcessor, $this->stockReduceProcessor, $this->mailService);
+        $this->service = new WebhookService($em, $this->orderStateMachine, $this->logService, $this->purchaseFlow, $this->pointProcessor, $this->stockReduceProcessor, $this->mailService, $this->reservations, $this->mailExService);
 
         $object = $this->makeWebhookObject('pay_already_set');
         $this->service->paymentAuthorized($object);
@@ -984,7 +997,7 @@ class WebhookServiceTest extends TestCase
         $em->method('find')->willReturn($newStatus);
         $this->mailService->expects($this->once())->method('sendOrderMail')->with($eccubeOrder);
 
-        $service = new WebhookService($em, $this->orderStateMachine, $this->logService, $this->purchaseFlow, $this->pointProcessor, $this->stockReduceProcessor, $this->mailService);
+        $service = new WebhookService($em, $this->orderStateMachine, $this->logService, $this->purchaseFlow, $this->pointProcessor, $this->stockReduceProcessor, $this->mailService, $this->reservations, $this->mailExService);
 
         $object = $this->makeWebhookObject('pay_new_1', [
             'session' => 'sess_exact',
@@ -1139,7 +1152,7 @@ class WebhookServiceTest extends TestCase
         $em->method('getConnection')->willReturn($connection);
         $em->method('getRepository')->willReturn($repo);
 
-        $service = new WebhookService($em, $this->orderStateMachine, $this->logService, $this->purchaseFlow, $this->pointProcessor, $this->stockReduceProcessor, $this->mailService);
+        $service = new WebhookService($em, $this->orderStateMachine, $this->logService, $this->purchaseFlow, $this->pointProcessor, $this->stockReduceProcessor, $this->mailService, $this->reservations, $this->mailExService);
         $this->purchaseFlow->expects($this->never())->method('rollback');
         $this->mailService->expects($this->never())->method('sendOrderMail');
 
@@ -1258,7 +1271,7 @@ class WebhookServiceTest extends TestCase
         $this->orderStateMachine->method('can')->willReturn(true);
         $this->orderStateMachine->expects($this->once())->method('apply');
 
-        $this->service = new WebhookService($this->entityManager, $this->orderStateMachine, $this->logService, $this->purchaseFlow, $this->pointProcessor, $this->stockReduceProcessor, $this->mailService);
+        $this->service = new WebhookService($this->entityManager, $this->orderStateMachine, $this->logService, $this->purchaseFlow, $this->pointProcessor, $this->stockReduceProcessor, $this->mailService, $this->reservations, $this->mailExService);
 
         $object = $this->refundEvent('pay_full_1', [
             (object)['id' => 'ref_1', 'amount' => 500],
@@ -1298,7 +1311,7 @@ class WebhookServiceTest extends TestCase
                 if ($class === KomojuOrder::class) return $this->komojuOrderRepo;
                 return $this->createMock(StubRepository::class);
             });
-        $this->service = new WebhookService($this->entityManager, $this->orderStateMachine, $this->logService, $this->purchaseFlow, $this->pointProcessor, $this->stockReduceProcessor, $this->mailService);
+        $this->service = new WebhookService($this->entityManager, $this->orderStateMachine, $this->logService, $this->purchaseFlow, $this->pointProcessor, $this->stockReduceProcessor, $this->mailService, $this->reservations, $this->mailExService);
 
         $this->logService->expects($this->never())->method('writeLog');
 
@@ -1393,7 +1406,7 @@ class WebhookServiceTest extends TestCase
         $this->komojuOrderRepo->method('findOneBy')->willReturn($komojuOrder);
         $this->orderStateMachine->method('can')->willReturn(true);
 
-        $this->service = new WebhookService($this->entityManager, $this->orderStateMachine, $this->logService, $this->purchaseFlow, $this->pointProcessor, $this->stockReduceProcessor, $this->mailService);
+        $this->service = new WebhookService($this->entityManager, $this->orderStateMachine, $this->logService, $this->purchaseFlow, $this->pointProcessor, $this->stockReduceProcessor, $this->mailService, $this->reservations, $this->mailExService);
 
         // The refund log line must be written exactly once across BOTH events,
         // even though both deliveries carry the same refund id 'ref_dup'.
@@ -1470,7 +1483,7 @@ class WebhookServiceTest extends TestCase
             if ($class === KomojuOrder::class) return $repo1;
             return $this->createMock(StubRepository::class);
         });
-        (new WebhookService($em1, $this->orderStateMachine, $this->logService, $this->purchaseFlow, $this->pointProcessor, $this->stockReduceProcessor, $this->mailService))
+        (new WebhookService($em1, $this->orderStateMachine, $this->logService, $this->purchaseFlow, $this->pointProcessor, $this->stockReduceProcessor, $this->mailService, $this->reservations, $this->mailExService))
             ->paymentRefunded($this->refundEvent('pay_race', $refunds));
 
         // Second handler: CAS loses — row already has this id set (0 affected).
@@ -1485,7 +1498,7 @@ class WebhookServiceTest extends TestCase
             if ($class === KomojuOrder::class) return $repo2;
             return $this->createMock(StubRepository::class);
         });
-        (new WebhookService($em2, $this->orderStateMachine, $this->logService, $this->purchaseFlow, $this->pointProcessor, $this->stockReduceProcessor, $this->mailService))
+        (new WebhookService($em2, $this->orderStateMachine, $this->logService, $this->purchaseFlow, $this->pointProcessor, $this->stockReduceProcessor, $this->mailService, $this->reservations, $this->mailExService))
             ->paymentRefunded($this->refundEvent('pay_race', $refunds));
 
         $this->assertEquals(1, $refundLogCalls, 'concurrent duplicate must not double-log');
@@ -1524,7 +1537,7 @@ class WebhookServiceTest extends TestCase
             });
         $this->komojuOrderRepo->method('findOneBy')->willReturn($komojuOrder);
 
-        $this->service = new WebhookService($this->entityManager, $this->orderStateMachine, $this->logService, $this->purchaseFlow, $this->pointProcessor, $this->stockReduceProcessor, $this->mailService);
+        $this->service = new WebhookService($this->entityManager, $this->orderStateMachine, $this->logService, $this->purchaseFlow, $this->pointProcessor, $this->stockReduceProcessor, $this->mailService, $this->reservations, $this->mailExService);
 
         $object = $this->refundEvent('pay_cas', [(object)['id' => 'ref_cas', 'amount' => 300]]);
         $this->service->paymentRefunded($object);
@@ -1620,7 +1633,7 @@ class WebhookServiceTest extends TestCase
                 if ($class === OrderStatus::class) return $statusRepo;
                 return $this->createMock(StubRepository::class);
             });
-        $this->service = new WebhookService($this->entityManager, $this->orderStateMachine, $this->logService, $this->purchaseFlow, $this->pointProcessor, $this->stockReduceProcessor, $this->mailService);
+        $this->service = new WebhookService($this->entityManager, $this->orderStateMachine, $this->logService, $this->purchaseFlow, $this->pointProcessor, $this->stockReduceProcessor, $this->mailService, $this->reservations, $this->mailExService);
 
         $this->logService->expects($this->never())->method('writeLog');
 
@@ -1739,7 +1752,7 @@ class WebhookServiceTest extends TestCase
         $this->entityManager = $this->createMock(\Doctrine\ORM\EntityManagerInterface::class);
         $this->entityManager->method('getConnection')->willReturn($this->connection);
         $this->entityManager->method('getRepository')->willReturn($this->komojuOrderRepo);
-        $this->service = new WebhookService($this->entityManager, $this->orderStateMachine, $this->logService, $this->purchaseFlow, $this->pointProcessor, $this->stockReduceProcessor, $this->mailService);
+        $this->service = new WebhookService($this->entityManager, $this->orderStateMachine, $this->logService, $this->purchaseFlow, $this->pointProcessor, $this->stockReduceProcessor, $this->mailService, $this->reservations, $this->mailExService);
 
         $this->logService->expects($this->never())->method('writeLog');
         $this->mailService->expects($this->never())->method('sendOrderMail');
@@ -1792,5 +1805,197 @@ class WebhookServiceTest extends TestCase
         $this->service->paymentUpdated($this->makeWebhookObject('pay_paid_cancel', ['status' => 'cancelled']));
 
         $this->assertSame([], $protectedLogs);
+    }
+
+    // --- one session, several payments (a retry after a cancelled or failed payment) ---
+
+    /** Order and attempt on session sess_retry whose bound payment is $payment. */
+    private function retryAttempt(int $statusId, string $payment): array
+    {
+        $order = (new Order())->setId(140)->setOrderStatus((new OrderStatus())->setId($statusId));
+        $order->setOrderItems([]);
+        $attempt = new KomojuOrder();
+        $attempt->setOrder($order);
+        $attempt->setKomojuSessionId('sess_retry');
+        $attempt->setKomojuPaymentId($payment);
+        $this->komojuOrderRepo->method('findOneBy')->willReturnCallback(function ($criteria) use ($attempt) {
+            return isset($criteria['komoju_payment_id']) && $criteria['komoju_payment_id'] !== $attempt->getKomojuPaymentId()
+                ? null : $attempt;
+        });
+        return [$order, $attempt];
+    }
+
+    private function useServiceThatCanMarkPaid(): void
+    {
+        $paidStatus = (new OrderStatus())->setId(OrderStatus::PAID);
+        $statusRepo = $this->createMock(StubRepository::class);
+        $statusRepo->method('find')->willReturn($paidStatus);
+        $em = $this->createMock(\Doctrine\ORM\EntityManagerInterface::class);
+        $em->method('getConnection')->willReturn($this->connection);
+        $em->method('getRepository')->willReturnCallback(function ($class) use ($statusRepo) {
+            return $class === OrderStatus::class ? $statusRepo : $this->komojuOrderRepo;
+        });
+        $this->service = new WebhookService($em, $this->orderStateMachine, $this->logService, $this->purchaseFlow, $this->pointProcessor, $this->stockReduceProcessor, $this->mailService, $this->reservations, $this->mailExService);
+    }
+
+    public function testCancelledPaymentKeepsOrderWhileItsSessionCanStillBePaid()
+    {
+        [$order, $attempt] = $this->retryAttempt(OrderStatus::PENDING, 'pay_a');
+        $this->reservations->expects($this->once())->method('sessionFor')->with($order, 'sess_retry')
+            ->willReturn(['id' => 'sess_retry', 'status' => 'pending', 'expired' => false,
+                'payment' => ['id' => 'pay_b', 'status' => 'pending']]);
+        $this->pointProcessor->expects($this->never())->method('rollback');
+        $this->stockReduceProcessor->expects($this->never())->method('rollback');
+
+        $this->service->paymentCanceled($this->makeWebhookObject('pay_a', ['session' => 'sess_retry']));
+
+        $this->assertSame(OrderStatus::PENDING, $order->getOrderStatus()->getId());
+        $this->assertNull($attempt->getCanceledAt());
+    }
+
+    /** Order 10: payment A was cancelled, the customer paid again on the same session, B was captured. */
+    public function testCaptureOfRetryPaymentOnSameSessionCompletesOrder()
+    {
+        [$order, $attempt] = $this->retryAttempt(OrderStatus::PENDING, 'pay_a');
+        $this->useServiceThatCanMarkPaid();
+        $logs = [];
+        $this->logService->method('writeLog')->willReturnCallback(function ($api, $orderId, $msg, $protected = false) use (&$logs) {
+            $logs[] = [$msg, $protected];
+        });
+        $this->purchaseFlow->expects($this->once())->method('commit')->with($order);
+        $this->mailService->expects($this->once())->method('sendOrderMail')->with($order);
+        $this->stockReduceProcessor->expects($this->never())->method('rollback');
+
+        $this->service->paymentCaptured($this->makeWebhookObject('pay_b', [
+            'session' => 'sess_retry', 'captured_at' => '2026-11-27T08:29:33Z',
+        ]));
+
+        $this->assertSame(OrderStatus::PAID, $order->getOrderStatus()->getId());
+        $this->assertSame('pay_b', $attempt->getKomojuPaymentId(), 'refunds must target the captured payment');
+        $this->assertTrue($attempt->isCaptured());
+        $this->assertContains(['payment pay_a superseded by pay_b on the same session', true], $logs);
+        $this->assertContains(['payment captured', true], $logs);
+    }
+
+    public function testLateCancelOfSupersededPaymentLeavesPaidOrderAlone()
+    {
+        [$order, $attempt] = $this->retryAttempt(OrderStatus::PAID, 'pay_b');
+        $attempt->setCapturedAt(new \DateTime('2026-11-27 08:29:33'));
+        $this->reservations->expects($this->never())->method('sessionFor');
+        $this->pointProcessor->expects($this->never())->method('rollback');
+        $this->stockReduceProcessor->expects($this->never())->method('rollback');
+        $this->orderStateMachine->expects($this->never())->method('apply');
+
+        $this->service->paymentCanceled($this->makeWebhookObject('pay_a', ['session' => 'sess_retry']));
+
+        $this->assertSame(OrderStatus::PAID, $order->getOrderStatus()->getId());
+        $this->assertNull($attempt->getCanceledAt());
+    }
+
+    public function testCancelReleasesOrderOnceItsSessionCannotBePaid()
+    {
+        [$order, $attempt] = $this->retryAttempt(OrderStatus::PENDING, 'pay_a');
+        $this->reservations->method('sessionFor')->willReturn(['id' => 'sess_retry', 'status' => 'completed',
+            'payment' => ['id' => 'pay_a', 'status' => 'cancelled']]);
+        $this->entityManager->method('find')->willReturn((new OrderStatus())->setId(OrderStatus::CANCEL));
+        $this->pointProcessor->expects($this->once())->method('rollback')->with($order);
+        $this->stockReduceProcessor->expects($this->once())->method('rollback')->with($order);
+
+        $this->service->paymentCanceled($this->makeWebhookObject('pay_a', ['session' => 'sess_retry']));
+
+        $this->assertSame(OrderStatus::CANCEL, $order->getOrderStatus()->getId());
+        $this->assertNotNull($attempt->getCanceledAt());
+    }
+
+    public function testCaptureOfPaymentFromAnotherSessionIsRejected()
+    {
+        [$order, $attempt] = $this->retryAttempt(OrderStatus::PENDING, 'pay_a');
+        $this->logService->expects($this->once())->method('writeLog')
+            ->with('webhook[captured]', 140, 'rejected: payment mismatch');
+        $this->purchaseFlow->expects($this->never())->method('commit');
+
+        $this->service->paymentCaptured($this->makeWebhookObject('pay_x', ['session' => 'sess_other']));
+
+        $this->assertSame('pay_a', $attempt->getKomojuPaymentId());
+        $this->assertFalse($attempt->isCaptured());
+        $this->assertSame(OrderStatus::PENDING, $order->getOrderStatus()->getId());
+    }
+
+    public function testSessionLookupFailureLeavesCancelForRedelivery()
+    {
+        [$order, $attempt] = $this->retryAttempt(OrderStatus::PENDING, 'pay_a');
+        $this->reservations->method('sessionFor')->willThrowException(new \RuntimeException('KOMOJU session lookup failed: code=503'));
+        $this->stockReduceProcessor->expects($this->never())->method('rollback');
+
+        try {
+            $this->service->paymentCanceled($this->makeWebhookObject('pay_a', ['session' => 'sess_retry']));
+            $this->fail('the webhook must fail so KOMOJU redelivers it');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('lookup failed', $e->getMessage());
+        }
+        $this->assertSame(OrderStatus::PENDING, $order->getOrderStatus()->getId());
+        $this->assertNull($attempt->getCanceledAt());
+    }
+
+    public function testSecondCaptureOnSessionIsFlaggedForReviewNotApplied()
+    {
+        [$order, $attempt] = $this->retryAttempt(OrderStatus::PAID, 'pay_a');
+        $attempt->setCapturedAt(new \DateTime('2026-11-27 08:29:33'));
+        $this->logService->expects($this->once())->method('writeLog')
+            ->with('webhook[captured]', 140, 'captured payment pay_b not applied: order attempt is closed; review and refund in KOMOJU', true);
+        $this->purchaseFlow->expects($this->never())->method('commit');
+        $this->mailService->expects($this->never())->method('sendOrderMail');
+
+        $this->service->paymentCaptured($this->makeWebhookObject('pay_b', ['session' => 'sess_retry']));
+
+        $this->assertSame('pay_a', $attempt->getKomojuPaymentId());
+    }
+
+    /** The shop hears about money it must refund before the customer asks; once per payment. */
+    public function testUnappliedCaptureEmailsShopOnceAcrossRedeliveries()
+    {
+        [$order, $attempt] = $this->retryAttempt(OrderStatus::PAID, 'pay_a');
+        $attempt->setCapturedAt(new \DateTime('2026-11-27 08:29:33'));
+        $logRepo = $this->createMock(StubRepository::class);
+        $logRepo->method('findOneBy')->willReturnOnConsecutiveCalls(null, new KomojuLog());
+        $em = $this->createMock(\Doctrine\ORM\EntityManagerInterface::class);
+        $em->method('getConnection')->willReturn($this->connection);
+        $em->method('getRepository')->willReturnCallback(function ($class) use ($logRepo) {
+            return $class === KomojuLog::class ? $logRepo : $this->komojuOrderRepo;
+        });
+        $service = new WebhookService($em, $this->orderStateMachine, $this->logService, $this->purchaseFlow, $this->pointProcessor, $this->stockReduceProcessor, $this->mailService, $this->reservations, $this->mailExService);
+        $this->mailExService->expects($this->once())->method('sendUnappliedPaymentMail')->with($order, 'pay_b', 7160, 'JPY');
+        $this->mailService->expects($this->never())->method('sendOrderMail');
+
+        $event = $this->makeWebhookObject('pay_b', ['session' => 'sess_retry', 'amount' => 7160, 'currency' => 'JPY']);
+        $service->paymentCaptured($event);
+        $service->paymentCaptured($event);
+    }
+
+    public function testShopMailFailureIsLoggedWithoutFailingWebhook()
+    {
+        [, $attempt] = $this->retryAttempt(OrderStatus::PAID, 'pay_a');
+        $attempt->setCapturedAt(new \DateTime('2026-11-27 08:29:33'));
+        $this->mailExService->method('sendUnappliedPaymentMail')->willThrowException(new \RuntimeException('smtp down'));
+        $logs = [];
+        $this->logService->method('writeLog')->willReturnCallback(function ($api, $orderId, $msg, $protected = false) use (&$logs) {
+            $logs[] = [$api, $orderId, $msg, $protected];
+        });
+
+        $this->service->paymentCaptured($this->makeWebhookObject('pay_b', ['session' => 'sess_retry']));
+
+        $this->assertContains(['webhook[captured]', 140, 'shop notification for payment pay_b failed: smtp down', true], $logs);
+    }
+
+    /** A redelivered capture of the payment already applied (or refunded) is no news to the shop. */
+    public function testReplayOfAppliedCaptureSendsNoShopMail()
+    {
+        [$order, $attempt] = $this->retryAttempt(OrderStatus::CANCEL, 'pay_a');
+        $attempt->setCapturedAt(new \DateTime('2026-11-27 08:29:33'));
+        $this->mailExService->expects($this->never())->method('sendUnappliedPaymentMail');
+
+        $this->service->paymentCaptured($this->makeWebhookObject('pay_a', ['session' => 'sess_retry']));
+
+        $this->assertSame(OrderStatus::CANCEL, $order->getOrderStatus()->getId());
     }
 }

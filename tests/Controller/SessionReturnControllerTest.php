@@ -85,7 +85,7 @@ class SessionReturnControllerTest extends TestCase
             new \Plugin\Komoju42\Service\PendingReservationService($this->em, $this->purchaseFlow,
                 $this->createMock(\Eccube\Service\PurchaseFlow\Processor\PointProcessor::class),
                 $this->createMock(\Eccube\Service\PurchaseFlow\Processor\StockReduceProcessor::class),
-                $this->logService)
+                $this->logService, $this->configService, $this->clientFactory)
         );
     }
     private function callbackRequest(): Request
@@ -269,25 +269,27 @@ class SessionReturnControllerTest extends TestCase
         $this->assertSame(OrderStatus::PENDING, $order->getOrderStatus()->getId());
     }
 
-    public function testSessionPaymentMismatchIsRejected()
+    /** KOMOJU accepts a new payment on the same session after one is cancelled or fails. */
+    public function testRetryPaymentOnSameSessionCompletesOrder()
     {
         [$order, $komojuOrder] = $this->arrangeOrderWithStatus(OrderStatus::PENDING);
-        $komojuOrder->setKomojuPaymentId('pay_success');
+        $komojuOrder->setKomojuPaymentId('pay_cancelled');
         $this->komojuClient->method('getSession')->willReturn([
             'id' => 'sess_abc',
             'status' => 'completed',
-            'payment' => ['id' => 'pay_old', 'status' => 'captured'],
+            'payment' => ['id' => 'pay_retry', 'status' => 'captured'],
         ]);
         $this->komojuClient->method('getStatusCode')->willReturn(200);
-        $this->purchaseFlow->expects($this->never())->method('commit');
+        $this->em->method('find')->willReturn((new OrderStatus())->setId(OrderStatus::PAID));
+        $this->purchaseFlow->expects($this->once())->method('commit')->with($order);
         $this->purchaseFlow->expects($this->never())->method('rollback');
-        $this->mailService->expects($this->never())->method('sendOrderMail');
 
         $controller = $this->makeController();
         $controller->sessionReturn($this->callbackRequest());
 
-        $this->assertSame('payment_pending', $controller->lastRedirect);
-        $this->assertSame(OrderStatus::PENDING, $order->getOrderStatus()->getId());
+        $this->assertSame('shopping_complete', $controller->lastRedirect);
+        $this->assertSame('pay_retry', $komojuOrder->getKomojuPaymentId());
+        $this->assertSame(OrderStatus::PAID, $order->getOrderStatus()->getId());
     }
 
     /** @dataProvider rejectedCompletionProvider */
@@ -415,7 +417,7 @@ class SessionReturnControllerTest extends TestCase
     }
 
     /** @dataProvider unresolvedSessionProvider */
-    public function testUnresolvedSessionPreservesReservationAndOnlyResumesOpenSessions($session, $resume, $cancel)
+    public function testUnresolvedSessionPreservesReservationWithoutClosingIt($session)
     {
         [$order, $attempt] = $this->arrangeOrderWithStatus(OrderStatus::PENDING);
         $this->komojuClient->method('getSession')->willReturn($session);
@@ -429,9 +431,9 @@ class SessionReturnControllerTest extends TestCase
         $response = $controller->sessionStatus(new Request(['session_id' => 'sess_abc']));
 
         $this->assertSame('payment_pending', $controller->lastRedirect);
+        $this->assertSame(['Page', 'title', 'session_id', 'order_no'], array_keys($controller->pendingParameters));
+        $this->assertSame('42', $controller->pendingParameters['order_no'], 'no order number set: falls back to the order id');
         $this->assertSame('sess_abc', $controller->pendingParameters['session_id']);
-        $this->assertSame($resume ? 'https://komoju.com/sessions/sess_abc' : null, $controller->pendingParameters['resume_url']);
-        $this->assertSame($cancel, $controller->pendingParameters['can_cancel']);
         $this->assertSame('no-store, private', $response->headers->get('Cache-Control'));
         $this->assertSame(OrderStatus::PENDING, $order->getOrderStatus()->getId());
         $this->assertNull($attempt->getCanceledAt());
@@ -440,13 +442,13 @@ class SessionReturnControllerTest extends TestCase
     public function unresolvedSessionProvider(): array
     {
         return [
-            'unsubmitted checkout' => [['status' => 'pending', 'expired' => false, 'payment' => null], true, true],
-            'pending payment' => [['status' => 'pending', 'expired' => false, 'payment' => ['status' => 'pending']], true, true],
-            'retryable failure' => [['status' => 'pending', 'expired' => false, 'payment' => ['status' => 'failed']], true, true],
-            'cancellation still processing' => [['status' => 'cancelled', 'payment' => ['status' => 'pending']], false, false],
-            'expired with live payment' => [['status' => 'pending', 'expired' => true, 'payment' => ['status' => 'pending']], false, false],
-            'missing payment field' => [['status' => 'cancelled', 'expired' => false], false, false],
-            'unknown payment status' => [['status' => 'pending', 'expired' => false, 'payment' => ['status' => 'new_status']], false, true],
+            'unsubmitted checkout' => [['status' => 'pending', 'expired' => false, 'payment' => null]],
+            'pending payment' => [['status' => 'pending', 'expired' => false, 'payment' => ['status' => 'pending']]],
+            'retryable failure' => [['status' => 'pending', 'expired' => false, 'payment' => ['status' => 'failed']]],
+            'cancellation still processing' => [['status' => 'cancelled', 'payment' => ['status' => 'pending']]],
+            'expired with live payment' => [['status' => 'pending', 'expired' => true, 'payment' => ['status' => 'pending']]],
+            'missing payment field' => [['status' => 'cancelled', 'expired' => false]],
+            'unknown payment status' => [['status' => 'pending', 'expired' => false, 'payment' => ['status' => 'new_status']]],
         ];
     }
 
@@ -513,58 +515,213 @@ class SessionReturnControllerTest extends TestCase
         $this->assertSame(OrderStatus::PENDING, $order->getOrderStatus()->getId());
     }
 
-    public function testCustomerCancelClosesSessionThenReleasesReservation()
+    private function checkoutRequest(string $to = 'cart'): Request
+    {
+        return new Request(['session_id' => 'sess_abc', 'to' => $to, '_token' => 'token']);
+    }
+
+    /** Opening the cart during an unpaid checkout leaves that payment, without a recovery menu. */
+    public function testReturnToCartClosesUnpaidSessionThenReopensCheckout()
     {
         [$order, $attempt] = $this->arrangeOrderWithStatus(OrderStatus::PENDING);
-        $cancelled = false;
+        $this->komojuClient->method('getSession')->willReturn(['id' => 'sess_abc', 'status' => 'pending', 'expired' => false, 'payment' => null]);
         $this->komojuClient->expects($this->once())->method('cancelSession')->with('sess_abc')
-            ->willReturnCallback(function () use (&$cancelled) { $cancelled = true; return []; });
-        $this->komojuClient->method('getSession')->willReturnCallback(function () use (&$cancelled) {
-            return $cancelled
-                ? ['status' => 'cancelled', 'payment' => null]
-                : ['status' => 'pending', 'expired' => false, 'payment' => null];
-        });
+            ->willReturn(['id' => 'sess_abc', 'status' => 'cancelled', 'payment' => null]);
+        $this->komojuClient->method('getStatusCode')->willReturn(200);
+        $this->em->method('find')->willReturn((new OrderStatus())->setId(OrderStatus::PROCESSING));
+        $this->purchaseFlow->expects($this->once())->method('rollback')->with($order);
+        $this->cartService->expects($this->never())->method('clear');
+
+        $controller = $this->makeController();
+        $controller->sessionCheckout($this->checkoutRequest('cart'));
+
+        $this->assertSame('cart', $controller->lastRedirect);
+        $this->assertSame(['eccube.front.request.error'], $controller->flashes['types'], 'the cart page only renders request errors');
+        $this->assertSame(['komoju_payment.shopping.payment_cancelled'], $controller->flashes['messages']);
+        $this->assertSame(OrderStatus::PROCESSING, $order->getOrderStatus()->getId());
+        $this->assertNotNull($attempt->getCanceledAt());
+    }
+
+    /** Never ask KOMOJU to cancel a payment that might still succeed, just because the customer opened their cart in another tab. */
+    public function testReturnToCheckoutNeverClosesInFlightPayment()
+    {
+        [$order, $attempt] = $this->arrangeOrderWithStatus(OrderStatus::PENDING);
+        $this->komojuClient->method('getSession')->willReturn(['id' => 'sess_abc', 'status' => 'pending', 'expired' => false, 'payment' => ['status' => 'pending']]);
+        $this->komojuClient->expects($this->never())->method('cancelSession');
+        $this->komojuClient->method('getStatusCode')->willReturn(200);
+        $this->purchaseFlow->expects($this->never())->method('rollback');
+
+        $controller = $this->makeController();
+        $controller->sessionCheckout($this->checkoutRequest('shopping'));
+
+        $this->assertSame('payment_pending', $controller->lastRedirect);
+        $this->assertSame(OrderStatus::PENDING, $order->getOrderStatus()->getId());
+        $this->assertNull($attempt->getCanceledAt());
+    }
+
+    /** A payment already dead (e.g. a card decline) is safe to close even on the retire path. */
+    public function testReturnToCheckoutClosesSessionWithDeadPayment()
+    {
+        [$order, $attempt] = $this->arrangeOrderWithStatus(OrderStatus::PENDING);
+        $this->komojuClient->method('getSession')->willReturn(['id' => 'sess_abc', 'status' => 'pending', 'expired' => false, 'payment' => ['status' => 'failed']]);
+        $this->komojuClient->expects($this->once())->method('cancelSession')
+            ->willReturn(['id' => 'sess_abc', 'status' => 'cancelled', 'payment' => ['status' => 'failed']]);
         $this->komojuClient->method('getStatusCode')->willReturn(200);
         $this->em->method('find')->willReturn((new OrderStatus())->setId(OrderStatus::PROCESSING));
         $this->purchaseFlow->expects($this->once())->method('rollback')->with($order);
 
         $controller = $this->makeController();
-        $controller->sessionAbandon(new Request(['session_id' => 'sess_abc'], ['_token' => 't']));
+        $controller->sessionCheckout($this->checkoutRequest('shopping'));
 
         $this->assertSame('shopping', $controller->lastRedirect);
         $this->assertSame(OrderStatus::PROCESSING, $order->getOrderStatus()->getId());
         $this->assertNotNull($attempt->getCanceledAt());
     }
 
-    public function testCustomerCancelWaitsForWebhookWhilePaymentIsInFlight()
+    public function testReturnToCheckoutNeverClosesAcceptedPayment()
     {
-        [$order, $attempt] = $this->arrangeOrderWithStatus(OrderStatus::PENDING);
-        $this->komojuClient->expects($this->once())->method('cancelSession');
-        $this->komojuClient->method('getSession')->willReturn(['status' => 'cancelled', 'payment' => ['status' => 'pending']]);
+        [$order] = $this->arrangeOrderWithStatus(OrderStatus::PENDING);
+        $this->komojuClient->method('getSession')->willReturn(['id' => 'sess_abc', 'status' => 'completed', 'payment' => ['id' => 'pay_1', 'status' => 'captured']]);
         $this->komojuClient->method('getStatusCode')->willReturn(200);
+        $this->komojuClient->expects($this->never())->method('cancelSession');
+        $this->em->method('find')->willReturn((new OrderStatus())->setId(OrderStatus::PAID));
+        $this->purchaseFlow->expects($this->once())->method('commit')->with($order);
         $this->purchaseFlow->expects($this->never())->method('rollback');
 
         $controller = $this->makeController();
-        $controller->sessionAbandon(new Request(['session_id' => 'sess_abc'], ['_token' => 't']));
+        $controller->sessionCheckout($this->checkoutRequest('cart'));
+
+        $this->assertSame('shopping_complete', $controller->lastRedirect);
+    }
+
+    /** @dataProvider unauthorizedCheckoutReturnProvider */
+    public function testReturnToCheckoutClosesNothingWithoutTokenOrOriginalBrowser($tokenValid, $bound)
+    {
+        [$order, $attempt] = $this->arrangeOrderWithStatus(OrderStatus::PENDING);
+        if (!$bound) {
+            $this->session->remove('komoju.callback.sess_abc');
+        }
+        $this->komojuClient->method('getSession')->willReturn(['id' => 'sess_abc', 'status' => 'pending', 'expired' => false, 'payment' => null]);
+        $this->komojuClient->method('getStatusCode')->willReturn(200);
+        $this->komojuClient->expects($this->never())->method('cancelSession');
+        $this->purchaseFlow->expects($this->never())->method('rollback');
+
+        $controller = $this->makeController();
+        $controller->csrfValid = $tokenValid;
+        $controller->sessionCheckout($this->checkoutRequest('cart'));
 
         $this->assertSame('payment_pending', $controller->lastRedirect);
-        $this->assertFalse($controller->pendingParameters['can_cancel']);
         $this->assertSame(OrderStatus::PENDING, $order->getOrderStatus()->getId());
         $this->assertNull($attempt->getCanceledAt());
     }
 
-    public function testCustomerCancelRequiresOriginalBrowser()
+    public function unauthorizedCheckoutReturnProvider(): array
+    {
+        return ['forged link' => [false, true], 'another browser' => [true, false]];
+    }
+
+    public function testStatusPollAnswersPendingWithJsonWithoutLogging()
     {
         $this->arrangeOrderWithStatus(OrderStatus::PENDING);
-        $this->session->remove('komoju.callback.sess_abc');
+        $this->komojuClient->method('getSession')->willReturn(['status' => 'pending', 'expired' => false, 'payment' => ['status' => 'pending']]);
+        $this->komojuClient->method('getStatusCode')->willReturn(200);
         $this->komojuClient->expects($this->never())->method('cancelSession');
-        $this->komojuClient->expects($this->never())->method('getSession');
+        $this->logService->expects($this->never())->method('writeLog');
+
+        $controller = $this->makeController();
+        $response = $controller->sessionStatus(new Request(['session_id' => 'sess_abc'], ['X-Requested-With' => 'XMLHttpRequest']));
+
+        $this->assertSame(['pending' => true], $response->getData());
+        $this->assertSame('no-store, private', $response->headers->get('Cache-Control'));
+        $this->assertNull($controller->pendingParameters, 'a poll must not render the page');
+    }
+
+    public function testStatusPollReportsWhereTheResolvedOrderGoes()
+    {
+        $this->arrangeOrderWithStatus(OrderStatus::PENDING);
+        $this->komojuClient->method('getSession')->willReturn(['status' => 'completed', 'payment' => ['id' => 'pay_1', 'status' => 'captured']]);
+        $this->komojuClient->method('getStatusCode')->willReturn(200);
+        $this->em->method('find')->willReturn((new OrderStatus())->setId(OrderStatus::PAID));
+
+        $controller = $this->makeController();
+        $response = $controller->sessionStatus(new Request(['session_id' => 'sess_abc'], ['X-Requested-With' => 'XMLHttpRequest']));
+
+        $this->assertSame(['redirect' => '/route/shopping_complete'], $response->getData());
+    }
+
+    /** A payment that settles within seconds goes straight to completion, not the pending page. */
+    public function testPaymentSettlingDuringBriefWaitSkipsPendingPage()
+    {
+        [$order] = $this->arrangeOrderWithStatus(OrderStatus::PENDING);
+        $this->komojuClient->method('getSession')->willReturnOnConsecutiveCalls(
+            ['id' => 'sess_abc', 'status' => 'completed', 'payment' => ['id' => 'pay_1', 'status' => 'pending']],
+            ['id' => 'sess_abc', 'status' => 'completed', 'payment' => ['id' => 'pay_1', 'status' => 'captured']]
+        );
+        $this->komojuClient->method('getStatusCode')->willReturn(200);
+        $this->em->method('find')->willReturn((new OrderStatus())->setId(OrderStatus::PAID));
+        $this->purchaseFlow->expects($this->once())->method('commit')->with($order);
+
+        $controller = $this->makeController();
+        $controller->sessionReturn($this->callbackRequest());
+
+        $this->assertSame('shopping_complete', $controller->lastRedirect);
+        $this->assertSame(1, $controller->pauses);
+    }
+
+    public function testPaymentStillPendingAfterBriefWaitShowsPendingPage()
+    {
+        [$order] = $this->arrangeOrderWithStatus(OrderStatus::PENDING);
+        $this->komojuClient->expects($this->exactly(4))->method('getSession')
+            ->willReturn(['id' => 'sess_abc', 'status' => 'pending', 'expired' => false, 'payment' => ['status' => 'pending']]);
+        $this->komojuClient->method('getStatusCode')->willReturn(200);
+        $this->purchaseFlow->expects($this->never())->method('commit');
         $this->purchaseFlow->expects($this->never())->method('rollback');
 
         $controller = $this->makeController();
-        $controller->sessionAbandon(new Request(['session_id' => 'sess_abc'], ['_token' => 't']));
+        $controller->sessionStatus(new Request(['session_id' => 'sess_abc']));
 
         $this->assertSame('payment_pending', $controller->lastRedirect);
+        $this->assertSame(3, $controller->pauses);
+        $this->assertSame(OrderStatus::PENDING, $order->getOrderStatus()->getId());
+    }
+
+    /** @dataProvider noWaitProvider */
+    public function testNoWaitForPollsOrUnsubmittedSessions($session, $headers)
+    {
+        $this->arrangeOrderWithStatus(OrderStatus::PENDING);
+        $this->komojuClient->expects($this->once())->method('getSession')->willReturn($session);
+        $this->komojuClient->method('getStatusCode')->willReturn(200);
+
+        $controller = $this->makeController();
+        $controller->sessionStatus(new Request(['session_id' => 'sess_abc'], $headers));
+
+        $this->assertSame(0, $controller->pauses);
+    }
+
+    public function noWaitProvider(): array
+    {
+        return [
+            'status poll' => [['status' => 'pending', 'expired' => false, 'payment' => ['status' => 'pending']], ['X-Requested-With' => 'XMLHttpRequest']],
+            'customer still on the payment page' => [['status' => 'pending', 'expired' => false, 'payment' => null], []],
+        ];
+    }
+
+    public function testFailedRecheckKeepsLastSessionAndStopsWaiting()
+    {
+        [$order, $attempt] = $this->arrangeOrderWithStatus(OrderStatus::PENDING);
+        $this->komojuClient->method('getSession')->willReturnOnConsecutiveCalls(
+            ['id' => 'sess_abc', 'status' => 'pending', 'expired' => false, 'payment' => ['status' => 'pending']],
+            null
+        );
+        $this->komojuClient->method('getStatusCode')->willReturn(200);
+        $this->purchaseFlow->expects($this->never())->method('rollback');
+
+        $controller = $this->makeController();
+        $controller->sessionStatus(new Request(['session_id' => 'sess_abc']));
+
+        $this->assertSame('payment_pending', $controller->lastRedirect);
+        $this->assertSame(1, $controller->pauses);
+        $this->assertNull($attempt->getCanceledAt());
     }
 
     /** KOMOJU's "back" link returns with the session still open and nothing submitted. */
@@ -629,7 +786,7 @@ class SessionReturnControllerTest extends TestCase
         $controller = $this->makeController();
         $controller->sessionStatus($this->callbackRequest());
         $this->assertNull($controller->pendingParameters['session_id']);
-        $this->assertNull($controller->pendingParameters['resume_url']);
+        $this->assertNull($controller->pendingParameters['order_no'], 'another browser must not see the order number');
     }
 
     public function testStatusRecoveryCompletesCapturedPaymentWithoutCreatingAnotherOrder()
@@ -1474,6 +1631,19 @@ class TestableSessionReturnController extends SessionReturnController
 
     public $pendingParameters;
 
+    public $csrfValid = true;
+
+    public $pauses = 0;
+
+    protected function pause(int $seconds)
+    {
+        $this->pauses++;
+    }
+
+    public function isCsrfTokenValid($id, $token)
+    {
+        return $this->csrfValid;
+    }
     public function render($view, array $parameters = [])
     {
         $this->lastRedirect = 'payment_pending';

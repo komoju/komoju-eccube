@@ -7,26 +7,112 @@
         </div>
         <div class="ec-off1Grid">
             <div class="ec-off1Grid__cell">
-                <p>{{ 'komoju_payment.shopping.pending_help'|trans }}</p>
-                <p>{{ 'komoju_payment.shopping.pending_contact'|trans }}</p>
-                <div class="ec-off4Grid">
-                    <div class="ec-off4Grid__cell">
-                        {% if session_id %}
-                            <a class="ec-blockBtn--action" href="{{ path('Komoju42_session_status', {session_id: session_id}) }}">{{ 'komoju_payment.shopping.check_status'|trans }}</a>
-                        {% endif %}
-                        {% if resume_url %}
-                            <a class="ec-blockBtn" href="{{ resume_url }}" rel="noreferrer">{{ 'komoju_payment.shopping.resume_payment'|trans }}</a>
-                        {% endif %}
-                        {% if can_cancel %}
-                            <form method="post" action="{{ path('Komoju42_session_abandon', {session_id: session_id}) }}" onsubmit="return confirm('{{ 'komoju_payment.shopping.cancel_payment_confirm'|trans|e('js') }}');">
-                                <input type="hidden" name="_token" value="{{ csrf_token('komoju_abandon_' ~ session_id) }}">
-                                <button type="submit" class="ec-blockBtn">{{ 'komoju_payment.shopping.cancel_payment'|trans }}</button>
-                            </form>
-                        {% endif %}
-                        <a class="ec-blockBtn" href="{{ path('contact') }}">{{ 'komoju_payment.shopping.contact_shop'|trans }}</a>
+                {% if session_id %}
+                    <p style="margin-bottom: 16px;">{{ 'komoju_payment.shopping.pending_help'|trans }}</p>
+                    {% if order_no %}
+                        <p style="margin-bottom: 16px;">{{ 'komoju_payment.shopping.pending_order_no'|trans({'%order_no%': order_no}) }}</p>
+                    {% endif %}
+                    <p id="komoju-pending-progress" role="status" aria-live="polite" style="margin-bottom: 32px;">{{ 'komoju_payment.shopping.pending_progress'|trans }}</p>
+                    <div id="komoju-pending-delayed" role="status" aria-live="polite" hidden>
+                        <p style="margin-bottom: 32px;">{{ 'komoju_payment.shopping.pending_delayed'|trans }}</p>
+                        <div class="ec-off4Grid">
+                            <div class="ec-off4Grid__cell">
+                                <a class="ec-blockBtn" href="{{ path('contact') }}">{{ 'komoju_payment.shopping.contact_shop'|trans }}</a>
+                            </div>
+                        </div>
                     </div>
-                </div>
+                    <noscript>
+                        <p style="margin-bottom: 32px;">{{ 'komoju_payment.shopping.pending_noscript'|trans }}</p>
+                        <div class="ec-off4Grid">
+                            <div class="ec-off4Grid__cell">
+                                <a class="ec-blockBtn" href="{{ path('contact') }}">{{ 'komoju_payment.shopping.contact_shop'|trans }}</a>
+                            </div>
+                        </div>
+                    </noscript>
+                {% else %}
+                    {# Not the browser that started the payment: it cannot check, so point to the email. #}
+                    <p style="margin-bottom: 32px;">{{ 'komoju_payment.shopping.pending_other_browser'|trans }}</p>
+                    <div class="ec-off4Grid">
+                        <div class="ec-off4Grid__cell">
+                            <a class="ec-blockBtn" href="{{ path('contact') }}">{{ 'komoju_payment.shopping.contact_shop'|trans }}</a>
+                        </div>
+                    </div>
+                {% endif %}
             </div>
         </div>
     </div>
+{% endblock %}
+
+{% block javascript %}
+    {% if session_id %}
+        <script>
+            (function () {
+                // Check every 2 seconds for 30 seconds, then every 10 seconds up to
+                // 10 minutes, and at once when the customer comes back to this tab
+                // (for example from a payment app). Requests never overlap.
+                var url = {{ path('Komoju42_session_status', {session_id: session_id})|json_encode|raw }};
+                var started = Date.now();
+                var FAST_FOR = 30000, STOP_AFTER = 600000;
+                var progress = document.getElementById('komoju-pending-progress');
+                var delayed = document.getElementById('komoju-pending-delayed');
+                var busy = false, timer = null;
+
+                function schedule() {
+                    var elapsed = Date.now() - started;
+                    if (elapsed >= FAST_FOR) {
+                        progress.hidden = true;
+                        delayed.hidden = false;
+                    }
+                    var wait = elapsed < FAST_FOR ? 2000 : 10000;
+                    clearTimeout(timer);
+                    if (elapsed + wait <= STOP_AFTER) {
+                        timer = setTimeout(poll, wait);
+                    }
+                }
+
+                function done() {
+                    busy = false;
+                    schedule();
+                }
+
+                function poll() {
+                    if (busy) {
+                        return;
+                    }
+                    busy = true;
+                    var xhr = new XMLHttpRequest();
+                    xhr.open('GET', url);
+                    xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
+                    xhr.setRequestHeader('Accept', 'application/json');
+                    xhr.timeout = 8000;
+                    xhr.onload = function () {
+                        var data = null;
+                        try {
+                            data = JSON.parse(xhr.responseText);
+                        } catch (e) {}
+                        if (data && typeof data.redirect === 'string') {
+                            var target = new URL(data.redirect, window.location.href);
+                            if (target.origin === window.location.origin) {
+                                window.location.replace(target.href);
+                                return;
+                            }
+                        }
+                        done();
+                    };
+                    xhr.onerror = done;
+                    xhr.ontimeout = done;
+                    xhr.send();
+                }
+
+                document.addEventListener('visibilitychange', function () {
+                    if (document.visibilityState === 'visible' && !busy) {
+                        clearTimeout(timer);
+                        poll();
+                    }
+                });
+
+                schedule();
+            })();
+        </script>
+    {% endif %}
 {% endblock %}

@@ -53,6 +53,12 @@ class AbstractController
         $this->addFlash('eccube.' . $namespace . '.error', $message);
     }
 
+    /** The cart page renders this flash type. */
+    public function addRequestErrorOnce($message, $namespace = 'front')
+    {
+        $this->addFlash('eccube.' . $namespace . '.request.error', $message);
+    }
+
     public function addSuccess($message, $type = 'front')
     {
         // no-op stub
