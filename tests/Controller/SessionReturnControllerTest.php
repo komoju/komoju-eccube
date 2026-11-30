@@ -542,12 +542,12 @@ class SessionReturnControllerTest extends TestCase
         $this->assertNotNull($attempt->getCanceledAt());
     }
 
-    public function testReturnToCheckoutWaitsWhileClosedSessionPaymentIsInFlight()
+    /** Never ask KOMOJU to cancel a payment that might still succeed, just because the customer opened their cart in another tab. */
+    public function testReturnToCheckoutNeverClosesInFlightPayment()
     {
         [$order, $attempt] = $this->arrangeOrderWithStatus(OrderStatus::PENDING);
         $this->komojuClient->method('getSession')->willReturn(['id' => 'sess_abc', 'status' => 'pending', 'expired' => false, 'payment' => ['status' => 'pending']]);
-        $this->komojuClient->expects($this->once())->method('cancelSession')
-            ->willReturn(['id' => 'sess_abc', 'status' => 'cancelled', 'payment' => ['status' => 'pending']]);
+        $this->komojuClient->expects($this->never())->method('cancelSession');
         $this->komojuClient->method('getStatusCode')->willReturn(200);
         $this->purchaseFlow->expects($this->never())->method('rollback');
 
@@ -557,6 +557,25 @@ class SessionReturnControllerTest extends TestCase
         $this->assertSame('payment_pending', $controller->lastRedirect);
         $this->assertSame(OrderStatus::PENDING, $order->getOrderStatus()->getId());
         $this->assertNull($attempt->getCanceledAt());
+    }
+
+    /** A payment already dead (e.g. a card decline) is safe to close even on the retire path. */
+    public function testReturnToCheckoutClosesSessionWithDeadPayment()
+    {
+        [$order, $attempt] = $this->arrangeOrderWithStatus(OrderStatus::PENDING);
+        $this->komojuClient->method('getSession')->willReturn(['id' => 'sess_abc', 'status' => 'pending', 'expired' => false, 'payment' => ['status' => 'failed']]);
+        $this->komojuClient->expects($this->once())->method('cancelSession')
+            ->willReturn(['id' => 'sess_abc', 'status' => 'cancelled', 'payment' => ['status' => 'failed']]);
+        $this->komojuClient->method('getStatusCode')->willReturn(200);
+        $this->em->method('find')->willReturn((new OrderStatus())->setId(OrderStatus::PROCESSING));
+        $this->purchaseFlow->expects($this->once())->method('rollback')->with($order);
+
+        $controller = $this->makeController();
+        $controller->sessionCheckout($this->checkoutRequest('shopping'));
+
+        $this->assertSame('shopping', $controller->lastRedirect);
+        $this->assertSame(OrderStatus::PROCESSING, $order->getOrderStatus()->getId());
+        $this->assertNotNull($attempt->getCanceledAt());
     }
 
     public function testReturnToCheckoutNeverClosesAcceptedPayment()
