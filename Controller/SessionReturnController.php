@@ -6,6 +6,8 @@ use Eccube\Entity\Master\OrderStatus;
 use Eccube\Service\PurchaseFlow\PurchaseContext;
 use Eccube\Service\PurchaseFlow\PurchaseFlow;
 use Symfony\Component\Routing\Annotation\Route;
+use Symfony\Component\HttpFoundation\JsonResponse;
+use Symfony\Component\HttpFoundation\RedirectResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Doctrine\ORM\EntityManagerInterface;
 use Plugin\Komoju42\Entity\KomojuOrder;
@@ -24,6 +26,8 @@ class SessionReturnController extends AbstractController
 
     /** KOMOJU may already hold the customer's money; never roll these back. */
     const MONEY_TAKEN_PAYMENT_STATUSES = ['captured', 'authorized'];
+    /** Extra session checks, one second apart, before showing the pending page. */
+    const SETTLE_CHECKS = 3;
 
     protected $entityManager;
     protected $config_service;
@@ -36,8 +40,12 @@ class SessionReturnController extends AbstractController
     protected $reservations;
 
     private $pendingSessionId;
-    private $canResumePayment = false;
-    private $canCancelPayment = false;
+    /** Route a released checkout returns to; the cart guard may ask for the cart. */
+    private $releaseRoute = 'shopping';
+    /** Status page polling asks for JSON instead of a page. */
+    private $statusPoll = false;
+    /** Shown only to the browser that started the payment, so it can quote it to the shop. */
+    private $pendingOrderNo;
 
     public function __construct(
         EntityManagerInterface $entityManager,
@@ -70,42 +78,38 @@ class SessionReturnController extends AbstractController
     }
 
     /**
-     * Browser-bound recovery also works after Back, without exposing the callback token.
+     * Browser-bound status check; also works after Back, without the callback token.
+     * The pending page polls it with XMLHttpRequest and follows the redirect it
+     * reports. It never closes the session: only leaving for the shop does.
      * @Route("/plugin/Komoju42/session/status", name="Komoju42_session_status", methods={"GET"})
      */
     public function sessionStatus(Request $request){
-        return $this->handleReturn($request, true);
+        $this->statusPoll = $request->isXmlHttpRequest();
+        $response = $this->handleReturn($request, true);
+        if($this->statusPoll && $response instanceof RedirectResponse){
+            $response = new JsonResponse(['redirect' => $response->getTargetUrl()]);
+            $response->headers->set('Cache-Control', 'no-store, private');
+        }
+        return $response;
     }
 
     /**
-     * Customer-confirmed cancellation from the status page. KOMOJU closes the
-     * session and queues cancellation of any payment on it; the reservation is
-     * released by the status check once nothing on the session can still be paid,
-     * otherwise by the resulting payment.cancelled webhook.
-     * @Route("/plugin/Komoju42/session/abandon", name="Komoju42_session_abandon", methods={"POST"})
+     * The cart/checkout guard sends the customer here instead of a recovery menu:
+     * coming back to the shop means leaving the open payment. A session not yet
+     * paid is closed, and checkout reopens once nothing on it can take money;
+     * otherwise the customer waits on the pending page, or sees the accepted order.
+     * The token keeps another site from closing the session with a link.
+     * @Route("/plugin/Komoju42/session/checkout", name="Komoju42_session_checkout", methods={"GET"})
      */
-    public function sessionAbandon(Request $request){
-        $session_id = (string)$request->query->get('session_id');
-        $attempt = $session_id === '' ? null : $this->entityManager->getRepository(KomojuOrder::class)
-            ->findOneBy(['komoju_session_id' => $session_id]);
-        $Order = $attempt ? $attempt->getOrder() : null;
-        if($Order && $this->isCsrfTokenValid('komoju_abandon_' . $session_id, $request->request->get('_token'))
-            && $this->isBrowserBound($attempt, $session_id) && $this->reservations->isOpen($attempt, $Order)){
-            try {
-                $config_data = $this->config_service->getConfigData($Order);
-                $this->reservations->closeSession($this->client_factory->create($config_data['secret_key']), $session_id, $Order->getId());
-            } catch (\Throwable $e) {
-                log_error($e);
-                $this->log_service->writeLog("sessionAbandon", $Order->getId(), "session cancel failed: " . $e->getMessage());
-            }
-        }
-        return $this->handleReturn($request, true);
+    public function sessionCheckout(Request $request){
+        $this->releaseRoute = $request->query->get('to') === 'cart' ? 'cart' : 'shopping';
+        $retire = $this->isCsrfTokenValid('komoju_checkout_' . $request->query->get('session_id'), $request->query->get('_token'));
+        return $this->handleReturn($request, true, $retire);
     }
 
-    private function handleReturn(Request $request, $browserOnly){
+    private function handleReturn(Request $request, $browserOnly, $retire = false){
         $this->pendingSessionId = null;
-        $this->canResumePayment = false;
-        $this->canCancelPayment = false;
+        $this->pendingOrderNo = null;
         $session_id = $request->query->get('session_id');
         // Until the callback state is verified, the caller is anonymous: never write
         // to the plugin's DB log here (unbounded rows, caller-chosen text).
@@ -138,6 +142,7 @@ class SessionReturnController extends AbstractController
         }
         if($browserAuthorized){
             $this->pendingSessionId = $session_id;
+            $this->pendingOrderNo = $Order->getOrderNo() ?: (string)$Order->getId();
         }
 
 
@@ -184,15 +189,26 @@ class SessionReturnController extends AbstractController
             return $this->redirectToShopping('komoju_payment.shopping.payment_pending');
         }
 
-        // KOMOJU's "back" link returns here without closing the session. Nothing
-        // was submitted, so close it; the release below then reopens checkout.
-        if(!$browserOnly && $browserAuthorized && ($session['status'] ?? null) === 'pending'
-            && array_key_exists('payment', $session) && $session['payment'] === null
-            && $Order->getOrderStatus()->getId() == OrderStatus::PENDING){
+        // Returning to the shop leaves the open payment: KOMOJU's "back" link with
+        // nothing submitted, or the cart/checkout guard with nothing paid. Close the
+        // session; the release below reopens checkout once nothing on it can be paid.
+        $unpaid = $retire
+            ? !in_array($session['payment']['status'] ?? null, self::MONEY_TAKEN_PAYMENT_STATUSES, true)
+            : array_key_exists('payment', $session) && $session['payment'] === null;
+        if((!$browserOnly || $retire) && $browserAuthorized && ($session['status'] ?? null) === 'pending'
+            && $unpaid && $Order->getOrderStatus()->getId() == OrderStatus::PENDING){
             $closed = $this->reservations->closeSession($komoju_client, $session_id, $Order->getId());
             if(is_array($closed) && ($closed['id'] ?? null) === $session_id){
                 $session = $closed;
             }
+        }
+
+        // A payment still processing usually settles within seconds (app approval,
+        // or KOMOJU cancelling a closed session's payment). Re-check briefly so the
+        // customer goes straight to completion or checkout instead of waiting on the
+        // pending page. Polls skip this: the page already asks again.
+        if(!$this->statusPoll){
+            $session = $this->awaitSettlement($komoju_client, (string)$session_id, $komoju_order, $Order, $session);
         }
 
         $session_status = $session['status'] ?? 'unknown';
@@ -217,7 +233,7 @@ class SessionReturnController extends AbstractController
                     return $this->renderPending();
                 }
                 if($released){
-                    $this->log_service->writeLog("sessionReturn", $Order->getId(), "payment not completed; stock and points restored (session=$session_status, payment=$payment_status)", true);
+                    $this->log_service->writeLog("sessionReturn", $Order->getId(), "payment not completed; stock and points restored (session_status=$session_status, payment=$payment_status, session_id=$session_id)", true);
                     return $this->redirectToShopping('komoju_payment.shopping.payment_cancelled');
                 }
                 if(!$this->refreshOrder($Order)){
@@ -232,12 +248,9 @@ class SessionReturnController extends AbstractController
             if(!in_array($currentStatus, [OrderStatus::PENDING, OrderStatus::PROCESSING])){
                 return $this->redirectAfterCompletion($Order, $browserAuthorized, $session_id);
             }
-            $this->canCancelPayment = $browserAuthorized && $this->reservations->isOpen($komoju_order, $Order)
-                && $session_status === 'pending' && ($session['expired'] ?? true) === false;
-            $this->canResumePayment = $this->canCancelPayment
-                && (array_key_exists('payment', $session) && $session['payment'] === null
-                    || in_array($payment_status, ['pending', 'failed'], true));
-            $this->log_service->writeLog("sessionReturn", $Order->getId(), "payment not settled yet: session=$session_status, payment=$payment_status");
+            if(!$this->statusPoll){
+                $this->log_service->writeLog("sessionReturn", $Order->getId(), "payment not settled yet: session=$session_status, payment=$payment_status");
+            }
             return $this->renderPending();
         }
 
@@ -271,7 +284,7 @@ class SessionReturnController extends AbstractController
                 $capturedAt = null;
                 if(!empty($session['payment'])){
                     $payment = $session['payment'];
-                    if(!$this->bindPaymentId($komoju_order, $payment['id'])){
+                    if(!$this->bindSessionPayment($komoju_order, $payment['id'])){
                         return false;
                     }
                     if($payment_status === 'authorized' && $komoju_order->getCanceledAt()){
@@ -339,6 +352,31 @@ class SessionReturnController extends AbstractController
         return $this->sessionReturn($request);
     }
 
+    /**
+     * Re-fetch a session whose payment is still pending until it settles or the
+     * checks run out. A failed or mismatched re-fetch keeps the last good session.
+     */
+    private function awaitSettlement($komoju_client, string $session_id, $komoju_order, $Order, array $session): array{
+        for($i = 0; $i < self::SETTLE_CHECKS && ($session['payment']['status'] ?? null) === 'pending'; $i++){
+            $this->pause(1);
+            try {
+                $next = $this->reservations->fetchSession($komoju_client, $session_id);
+            } catch (\Throwable $e) {
+                log_error($e);
+                break;
+            }
+            if(!$this->sessionMatchesAttempt($komoju_order, $Order, $next)){
+                break;
+            }
+            $session = $next;
+        }
+        return $session;
+    }
+
+    protected function pause(int $seconds){
+        sleep($seconds);
+    }
+
     private function isBrowserBound($attempt, $sessionId){
         $storedStateHash = $attempt->getCallbackTokenHash();
         $browserStateHash = $this->requestStack->getSession()->get('komoju.callback.' . $sessionId);
@@ -349,11 +387,6 @@ class SessionReturnController extends AbstractController
     private function sessionMatchesAttempt($komojuOrder, $Order, array $session){
         if(isset($session['id'])
             && (string)$session['id'] !== (string)$komojuOrder->getKomojuSessionId()){
-            return false;
-        }
-        if(!empty($komojuOrder->getKomojuPaymentId())
-            && isset($session['payment']['id'])
-            && !hash_equals((string)$komojuOrder->getKomojuPaymentId(), (string)$session['payment']['id'])){
             return false;
         }
         if($komojuOrder->getExpectedAmount() !== null
@@ -397,12 +430,22 @@ class SessionReturnController extends AbstractController
         if($message === 'komoju_payment.shopping.payment_pending'){
             return $this->renderPending();
         }
-        // Shopping/alert.twig renders eccube.front.error; "once" because returns can repeat.
-        $this->addErrorOnce(trans($message));
-        return $this->redirectToRoute('shopping');
+        // The cart page renders eccube.front.request.error, Shopping/alert.twig
+        // eccube.front.error; "once" because returns can repeat.
+        if($this->releaseRoute === 'cart'){
+            $this->addRequestErrorOnce(trans($message));
+        }else{
+            $this->addErrorOnce(trans($message));
+        }
+        return $this->redirectToRoute($this->releaseRoute);
     }
 
     protected function renderPending(){
+        if($this->statusPoll){
+            $response = new JsonResponse(['pending' => true]);
+            $response->headers->set('Cache-Control', 'no-store, private');
+            return $response;
+        }
         $page = new \Eccube\Entity\Page();
         $page->setEditType(\Eccube\Entity\Page::EDIT_TYPE_DEFAULT);
         $page->setMetaRobots('noindex, nofollow');
@@ -410,9 +453,7 @@ class SessionReturnController extends AbstractController
             'Page' => $page,
             'title' => trans('komoju_payment.shopping.pending_title'),
             'session_id' => $this->pendingSessionId,
-            'resume_url' => $this->canResumePayment
-                ? 'https://komoju.com/sessions/' . rawurlencode($this->pendingSessionId) : null,
-            'can_cancel' => $this->canCancelPayment,
+            'order_no' => $this->pendingOrderNo,
         ]);
         $response->headers->set('Cache-Control', 'no-store, private');
         $response->headers->set('Referrer-Policy', 'no-referrer');

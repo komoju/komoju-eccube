@@ -71,7 +71,7 @@ class OrderControllerTest extends TestCase
             $this->logService,
             $this->mailExService,
             $this->clientFactory,
-            new \Plugin\Komoju42\Service\PendingReservationService($this->em, $this->purchaseFlow, $this->pointProcessor, $this->stockProcessor, $this->logService)
+            new \Plugin\Komoju42\Service\PendingReservationService($this->em, $this->purchaseFlow, $this->pointProcessor, $this->stockProcessor, $this->logService, $this->configService, $this->clientFactory)
         );
     }
 

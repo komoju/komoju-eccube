@@ -27,19 +27,43 @@ class PendingReservationService
     protected $point_processor;
     protected $stock_reduce_processor;
     protected $log_service;
+    protected $config_service;
+    protected $client_factory;
 
     public function __construct(
         EntityManagerInterface $entityManager,
         PurchaseFlow $shoppingPurchaseFlow,
         PointProcessor $pointProcessor,
         StockReduceProcessor $stockReduceProcessor,
-        LogService $logService
+        LogService $logService,
+        ConfigService $configService,
+        KomojuClientFactory $clientFactory
     ){
         $this->entityManager = $entityManager;
         $this->purchase_flow = $shoppingPurchaseFlow;
         $this->point_processor = $pointProcessor;
         $this->stock_reduce_processor = $stockReduceProcessor;
         $this->log_service = $logService;
+        $this->config_service = $configService;
+        $this->client_factory = $clientFactory;
+    }
+
+    /** Authoritative session state from KOMOJU, using the order's shop credentials. */
+    public function sessionFor($Order, string $sessionId): array
+    {
+        $config = $this->config_service->getConfigData($Order);
+        return $this->fetchSession($this->client_factory->create($config['secret_key']), $sessionId);
+    }
+
+    /** Fetch a session, throwing unless KOMOJU returned this exact session. */
+    public function fetchSession($komojuClient, string $sessionId): array
+    {
+        $session = $komojuClient->getSession($sessionId);
+        if ($komojuClient->getStatusCode() != 200 || !is_array($session)
+            || (isset($session['id']) && $session['id'] !== $sessionId)) {
+            throw new \RuntimeException('KOMOJU session lookup failed: code=' . $komojuClient->getStatusCode());
+        }
+        return $session;
     }
 
     /**
@@ -126,6 +150,49 @@ class PendingReservationService
             $this->entityManager->flush();
             return true;
         });
+    }
+
+    /**
+     * Release reservations of 決済処理中 orders whose KOMOJU session can no longer
+     * take money, for customers who never come back. Only observes KOMOJU: it never
+     * closes a session, so a customer still paying is never interrupted. One lookup
+     * failing does not stop the run; each record is visited at most once per run.
+     *
+     * @return array{checked: int, released: int, failed: int}
+     */
+    public function reconcileOpen(\DateTimeInterface $createdBefore, int $batchSize, int $max): array
+    {
+        $result = ['checked' => 0, 'released' => 0, 'failed' => 0];
+        $afterId = 0;
+        while ($result['checked'] < $max) {
+            $batch = $this->entityManager->getRepository(KomojuOrder::class)
+                ->findOpenPendingAttempts($afterId, min($batchSize, $max - $result['checked']), $createdBefore);
+            if (empty($batch)) {
+                break;
+            }
+            foreach ($batch as $attempt) {
+                $afterId = (int) $attempt->getId();
+                $result['checked']++;
+                $Order = $attempt->getOrder();
+                try {
+                    if (!$this->isOpen($attempt, $Order)) {
+                        continue;
+                    }
+                    $session = $this->sessionFor($Order, (string) $attempt->getKomojuSessionId());
+                    if ($this->isReleasable($session) && $this->cancel($attempt, $Order)) {
+                        $result['released']++;
+                        $this->log_service->writeLog("reconcile", $Order->getId(), "payment not completed; released by reconciliation: stock and points restored (session_id=" . $attempt->getKomojuSessionId() . ")", true);
+                    }
+                } catch (\Throwable $e) {
+                    $result['failed']++;
+                    log_error($e);
+                    $this->log_service->writeLog("reconcile", $Order->getId(), "failed: " . $e->getMessage());
+                    // A failed transaction clears the EntityManager; reload from the cursor.
+                    continue 2;
+                }
+            }
+        }
+        return $result;
     }
 
     /** The order is still 決済処理中 and this unsettled KOMOJU attempt holds its reservation. */

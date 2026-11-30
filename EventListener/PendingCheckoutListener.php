@@ -12,6 +12,7 @@ use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\RedirectResponse;
 use Symfony\Component\HttpKernel\Event\ControllerEvent;
 use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
+use Symfony\Component\Security\Csrf\CsrfTokenManagerInterface;
 
 /** Keep core cart validation from consuming stock reserved by this very cart. */
 class PendingCheckoutListener implements EventSubscriberInterface
@@ -22,12 +23,14 @@ class PendingCheckoutListener implements EventSubscriberInterface
     private $entityManager;
     private $cartService;
     private $router;
+    private $csrfTokenManager;
 
-    public function __construct(EntityManagerInterface $entityManager, CartService $cartService, UrlGeneratorInterface $router)
+    public function __construct(EntityManagerInterface $entityManager, CartService $cartService, UrlGeneratorInterface $router, CsrfTokenManagerInterface $csrfTokenManager)
     {
         $this->entityManager = $entityManager;
         $this->cartService = $cartService;
         $this->router = $router;
+        $this->csrfTokenManager = $csrfTokenManager;
     }
 
     public static function getSubscribedEvents(): array
@@ -76,9 +79,15 @@ class PendingCheckoutListener implements EventSubscriberInterface
             if (!$request->isXmlHttpRequest()) {
                 $this->cartService->setPrimary($cart->getCartKey());
             }
-            // The status endpoint independently checks the browser binding before
-            // fetching payment details or exposing a receipt/resume link.
-            $url = $this->router->generate('Komoju42_session_status', ['session_id' => $attempt->getKomojuSessionId()]);
+            // Coming back to the cart or checkout means leaving the open payment; the
+            // checkout endpoint closes it if unpaid and checks the browser binding
+            // before fetching payment details or reopening checkout.
+            $sessionId = $attempt->getKomojuSessionId();
+            $url = $this->router->generate('Komoju42_session_checkout', [
+                'session_id' => $sessionId,
+                'to' => ($route === 'cart' || strpos($route, 'cart_') === 0 || $route === 'product_add_cart') ? 'cart' : 'shopping',
+                '_token' => $this->csrfTokenManager->getToken('komoju_checkout_' . $sessionId)->getValue(),
+            ]);
             $response = $request->isXmlHttpRequest()
                 ? new JsonResponse(['done' => false, 'messages' => [trans('komoju_payment.shopping.checkout_locked')], 'redirect_url' => $url])
                 : new RedirectResponse($url, 303);

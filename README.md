@@ -47,25 +47,35 @@ Payment methods enabled in your KOMOJU account are automatically synced to EC-CU
 |---|---|
 | `payment.captured` | Order status set to **Paid** |
 | `payment.refunded` | Refund recorded, order status set to **Cancelled** |
-| `payment.cancelled` | Order cancelled |
-| `payment.expired` | Order cancelled |
-| `payment.failed` | Order cancelled |
+| `payment.cancelled` | Order cancelled once nothing on its session can still be paid |
+| `payment.expired` | Order cancelled once nothing on its session can still be paid |
+| `payment.failed` | Logged; the customer may retry on the same session |
 | `payment.updated` | Status updated based on payment state |
 
 Webhooks are verified using HMAC-SHA256 signature validation.
 
+Each KOMOJU session is created for the single payment method the customer selected, so changing the method needs a new session. A session also accepts a new payment after an earlier one fails or is cancelled: the order follows the later payment on the same session, and the earlier payment's `payment.cancelled` does not cancel the order while the session can still be paid. A new session is never created while an earlier one for the order can still take money.
+
 ## Interrupted Checkout
 
-Returning from KOMOJU before the payment outcome is known shows a payment-status page instead of restarting checkout. The customer can recheck the status, resume the same pending, unexpired session, or cancel it and return to checkout. These actions require the original browser session. Cart edits and another checkout are blocked while that cart has an unresolved KOMOJU order, preserving its items, reserved stock, and points. Accepted payments continue to the normal order-completion page.
+Returning from KOMOJU before the payment outcome is known first re-checks a still-processing payment for up to 3 seconds, so most customers go straight to order completion or back to checkout. If it is still unsettled, a confirmation page with no choices to make is shown, with the order number. It checks the payment status every 2 seconds for 30 seconds, then every 10 seconds for up to 10 minutes, and immediately whenever the customer comes back to the tab (for example from a payment app). It moves on by itself: to order completion when the payment is accepted, or back to checkout when nothing can be paid. After the first 30 seconds it also asks the customer not to pay again and to quote the order number if they contact the shop. Only the browser that started the payment can see payment details, the order number, or reopen checkout; any other browser is told it cannot check the payment there, that an order confirmation email arrives if the payment went through, and how to contact the shop.
+
+Going back to the cart or checkout during an unresolved payment counts as leaving that payment. A session with nothing paid is cancelled, and checkout reopens with the cart intact once KOMOJU confirms nothing on it can complete, with the message 「お支払いは完了していません。このご注文の料金は請求されません。」; the customer can then change the cart or the payment method normally. A payment still in flight is waited for on the confirmation page, and an accepted payment goes to the completed order. Until then, cart edits and another checkout are blocked for that cart, preserving its items, reserved stock, and points.
 
 Reserved stock and points are restored when the order can no longer be paid:
 
-- **No payment can complete on the session** (it is cancelled, completed, or expired, and its payment is absent, failed, cancelled, or expired): the return or status check restores the reservation and reopens the order for checkout. KOMOJU's "back" link and the status page's cancel button first cancel a session that has no submitted payment.
+- **No payment can complete on the session** (it is cancelled, completed, or expired, and its payment is absent, failed, cancelled, or expired): the return or status check restores the reservation and reopens the order for checkout.
 - **A payment is still in flight** (for example, a session cancelled while its payment is pending): KOMOJU cancels that payment asynchronously, and the `payment.cancelled`/`payment.expired` webhook restores the reservation.
 
-If a payment is nevertheless captured after its reservation was restored, the order is not revived; the event log on the order page flags the capture for refund.
+If a payment is nevertheless captured after its reservation was restored (or a second payment is captured for an already-paid order), the order is not revived and the payment is not applied. The event log on the order page flags the capture for refund, and the shop's order address (基本設定 > 送信元メールアドレス) receives one email per such payment with the order number, KOMOJU payment ID, amount, and a link to the payment, so the shop can refund or contact the customer before the customer asks.
 
-KOMOJU sends no notification when a customer leaves a session without paying and never returns, and EC-CUBE does not allow changing a 決済処理中 order's status. For these orders, the KOMOJU section of the admin order page shows **KOMOJU決済を取消して在庫を戻す**. It cancels the KOMOJU session, then applies the same rules: with no payment that can complete, it restores stock and points and cancels the order; with a payment still in flight, it waits for the cancellation webhook; with a completed payment, it changes nothing. The plugin does not run background cleanup.
+KOMOJU sends no notification when a customer leaves a session without paying and never returns. Schedule the reconciliation command once a minute to release those reservations:
+
+```
+* * * * * cd /path/to/ec-cube && php bin/console komoju:payments:reconcile >> var/log/komoju_reconcile.log 2>&1
+```
+
+It only reads KOMOJU and never cancels a session. It cancels a 決済処理中 order older than `--min-age` minutes (default 10) only when KOMOJU shows nothing on its session can be paid, checking at most `--limit` orders (default 500) per run. It prints `checked`, `released`, and `failed` counts and exits 1 when any lookup failed; failed orders are retried on the next run. Without the schedule, abandoned orders keep their stock until a shop releases them: the KOMOJU section of the admin order page shows **KOMOJU決済を取消して在庫を戻す**, which cancels the KOMOJU session and applies the same rules (no payment that can complete: restore stock and points and cancel the order; payment in flight: wait for the cancellation webhook; completed payment: change nothing).
 
 ## Development
 

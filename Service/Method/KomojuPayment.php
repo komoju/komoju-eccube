@@ -27,6 +27,7 @@ use Plugin\Komoju42\Entity\KomojuConfig;
 use Plugin\Komoju42\Service\ConfigService;
 use Plugin\Komoju42\Service\LogService;
 use Plugin\Komoju42\Service\KomojuClientFactory;
+use Plugin\Komoju42\Service\PendingReservationService;
 
 class KomojuPayment implements PaymentMethodInterface{
 
@@ -38,6 +39,7 @@ class KomojuPayment implements PaymentMethodInterface{
     protected $requestStack;
     protected $router;
     protected $client_factory;
+    protected $reservations;
     // Assigned in __construct / setOrder. Declared so PHP 8.2+ does not
     // raise the "creation of dynamic property" deprecation, which becomes
     // an error in PHP 9.
@@ -56,6 +58,7 @@ class KomojuPayment implements PaymentMethodInterface{
      * @param LogService $logService
      * @param UrlGeneratorInterface $router
      * @param KomojuClientFactory $clientFactory
+     * @param PendingReservationService $pendingReservationService
      */
 
     public function __construct(
@@ -67,7 +70,8 @@ class KomojuPayment implements PaymentMethodInterface{
         ConfigService $configService,
         LogService $logService,
         UrlGeneratorInterface $router,
-        KomojuClientFactory $clientFactory
+        KomojuClientFactory $clientFactory,
+        PendingReservationService $pendingReservationService
     ){
         $this->eccubeConfig = $eccubeConfig;
         $this->entityManager = $entityManager;
@@ -78,6 +82,7 @@ class KomojuPayment implements PaymentMethodInterface{
         $this->log_service = $logService;
         $this->router = $router;
         $this->client_factory = $clientFactory;
+        $this->reservations = $pendingReservationService;
     }
     /**
      * @return PaymentResult
@@ -282,6 +287,11 @@ class KomojuPayment implements PaymentMethodInterface{
         throw new ShoppingException($message);
     }
 
+    /**
+     * Each session is limited to the payment method chosen for it, so changing the
+     * method needs a new session. Never open one while an earlier session can
+     * still take money: a cancel request only queues cancellation of its payment.
+     */
     private function cancelPreviousSessions($komoju_client){
         $priorOrders = $this->entityManager->getRepository(KomojuOrder::class)
             ->findBy(['Order' => $this->Order]);
@@ -294,9 +304,10 @@ class KomojuPayment implements PaymentMethodInterface{
                 continue;
             }
             try {
-                $komoju_client->cancelSession($sessionId);
-                if($komoju_client->getStatusCode() !== 200){
-                    throw new \RuntimeException('KOMOJU did not confirm cancellation.');
+                $closed = $this->reservations->closeSession($komoju_client, $sessionId, $this->Order->getId())
+                    ?? $this->reservations->fetchSession($komoju_client, $sessionId);
+                if(!$this->reservations->isReleasable($closed)){
+                    throw new \RuntimeException('a payment on the session can still complete.');
                 }
                 $prior->setCanceledAt(new \DateTime());
                 $this->entityManager->persist($prior);

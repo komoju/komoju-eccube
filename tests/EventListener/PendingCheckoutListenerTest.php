@@ -13,12 +13,14 @@ use Plugin\Komoju42\EventListener\PendingCheckoutListener;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpKernel\Event\ControllerEvent;
 use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
+use Symfony\Component\Security\Csrf\CsrfToken;
+use Symfony\Component\Security\Csrf\CsrfTokenManagerInterface;
 use Tests\Komoju42\Service\StubRepository;
 
 class PendingCheckoutListenerTest extends TestCase
 {
     /** @dataProvider guardedRoutes */
-    public function testReservedCartCannotBeValidatedEditedOrOrderedAgain($route, $ajax)
+    public function testReservedCartCannotBeValidatedEditedOrOrderedAgain($route, $ajax, $to)
     {
         $request = new Request([], $ajax ? ['X-Requested-With' => 'XMLHttpRequest'] : []);
         $request->attributes->set('_route', $route);
@@ -28,22 +30,25 @@ class PendingCheckoutListenerTest extends TestCase
         $cartService->expects($this->never())->method('clear');
         $listener->onController($event);
         $response = ($event->getController())();
+        $expected = '/Komoju42_session_checkout?session_id=session-held&to=' . $to . '&_token=token-session-held';
         if ($ajax) {
             $this->assertFalse($response->getData()['done']);
-            $this->assertSame('/status?session_id=session-held', $response->getData()['redirect_url']);
+            $this->assertSame($expected, $response->getData()['redirect_url']);
         } else {
             $this->assertSame(303, $response->getStatusCode());
-            $this->assertSame('/status?session_id=session-held', $response->getTargetUrl());
+            $this->assertSame($expected, $response->getTargetUrl());
         }
         $this->assertSame(OrderStatus::PENDING, $order->getOrderStatus()->getId());
     }
 
     public function guardedRoutes(): array
     {
-        return array_map(static function ($route) { return [$route, $route === 'product_add_cart']; }, [
-            'cart', 'cart_handle_item', 'cart_buystep', 'shopping', 'shopping_confirm',
-            'shopping_checkout', 'shopping_redirect_to', 'shopping_shipping', 'product_add_cart', 'mypage_order',
-        ]);
+        return [
+            ['cart', false, 'cart'], ['cart_handle_item', false, 'cart'], ['cart_buystep', false, 'cart'],
+            ['shopping', false, 'shopping'], ['shopping_confirm', false, 'shopping'],
+            ['shopping_checkout', false, 'shopping'], ['shopping_redirect_to', false, 'shopping'],
+            ['shopping_shipping', false, 'shopping'], ['product_add_cart', true, 'cart'], ['mypage_order', false, 'shopping'],
+        ];
     }
 
     /** @dataProvider unguardedRoutes */
@@ -63,7 +68,7 @@ class PendingCheckoutListenerTest extends TestCase
     {
         return [
             ['homepage', 1], ['product_detail', 1], ['contact', 1], ['shopping_complete', 1],
-            ['shopping_error', 1], ['shopping_login', 1], ['Komoju42_session_status', 1],
+            ['shopping_error', 1], ['shopping_login', 1], ['Komoju42_session_status', 1], ['Komoju42_session_checkout', 1],
             ['Komoju42_session_return', 1], ['Komoju42_webhook', 1], ['admin_order', 1], ['cart', 2],
         ];
     }
@@ -122,7 +127,7 @@ class PendingCheckoutListenerTest extends TestCase
         $listener->onController($event);
         $response = ($event->getController())();
         $this->assertSame(303, $response->getStatusCode());
-        $this->assertSame('/status?session_id=session-held', $response->getTargetUrl());
+        $this->assertSame('/Komoju42_session_checkout?session_id=session-held&to=shopping&_token=token-session-held', $response->getTargetUrl());
     }
 
     private function listener($status, $hasAttempt = true): array
@@ -141,7 +146,13 @@ class PendingCheckoutListenerTest extends TestCase
         $em->method('getRepository')->willReturnMap([[Order::class, $orders], [KomojuOrder::class, $attempts]]);
         $em->expects($this->never())->method('persist');
         $router = $this->createMock(UrlGeneratorInterface::class);
-        $router->method('generate')->willReturn('/status?session_id=session-held');
-        return [new PendingCheckoutListener($em, $cartService, $router), $order, $cartService];
+        $router->method('generate')->willReturnCallback(static function ($name, array $parameters = []) {
+            return '/' . $name . '?' . http_build_query($parameters);
+        });
+        $csrf = $this->createMock(CsrfTokenManagerInterface::class);
+        $csrf->method('getToken')->willReturnCallback(static function ($id) {
+            return new CsrfToken($id, str_replace('komoju_checkout_', 'token-', $id));
+        });
+        return [new PendingCheckoutListener($em, $cartService, $router, $csrf), $order, $cartService];
     }
 }

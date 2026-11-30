@@ -59,7 +59,11 @@ class KomojuPaymentTest extends TestCase
             $this->configService,
             $this->logService,
             $this->router,
-            $this->clientFactory
+            $this->clientFactory,
+            new \Plugin\Komoju42\Service\PendingReservationService($this->entityManager, $this->purchaseFlow,
+                $this->createMock(\Eccube\Service\PurchaseFlow\Processor\PointProcessor::class),
+                $this->createMock(\Eccube\Service\PurchaseFlow\Processor\StockReduceProcessor::class),
+                $this->logService, $this->configService, $this->clientFactory)
         );
     }
 
@@ -411,7 +415,7 @@ class KomojuPaymentTest extends TestCase
             new \Plugin\Komoju42\Service\PendingReservationService($this->entityManager, $this->purchaseFlow,
                 $this->createMock(\Eccube\Service\PurchaseFlow\Processor\PointProcessor::class),
                 $this->createMock(\Eccube\Service\PurchaseFlow\Processor\StockReduceProcessor::class),
-                $this->logService));
+                $this->logService, $this->configService, $this->clientFactory));
 
         $response = $controller->sessionReturn(new Request(['session_id' => 'session-bound-cart', 'state' => $state]));
 
@@ -458,8 +462,9 @@ class KomojuPaymentTest extends TestCase
         $this->router->method('generate')->willReturn('https://shop.test/return');
 
         $client = $this->createMock(KomojuClient::class);
-        // The old session must be cancelled.
-        $client->expects($this->once())->method('cancelSession')->with('ses_old_1');
+        // The old session must be cancelled, and KOMOJU must confirm nothing on it can be paid.
+        $client->expects($this->once())->method('cancelSession')->with('ses_old_1')
+            ->willReturn(['id' => 'ses_old_1', 'status' => 'cancelled', 'payment' => null]);
         $client->method('createSession')->willReturn([
             'id' => 'ses_new_2',
             'session_url' => 'https://komoju.com/sessions/ses_new_2',
@@ -471,6 +476,38 @@ class KomojuPaymentTest extends TestCase
 
         // The prior KomojuOrder is marked cancelled locally too.
         $this->assertNotNull($priorOrder->getCanceledAt());
+    }
+
+    /** A cancel request only queues cancellation of a live payment: no second payable session. */
+    public function testApplyDoesNotReplaceSessionWhilePriorPaymentCanStillComplete()
+    {
+        $order = $this->makeOrder(2000);
+        $this->payment->setOrder($order);
+        $this->orderStatusRepo->method('find')->willReturn((new OrderStatus())->setId(OrderStatus::PROCESSING));
+        $this->configService->method('getConfigData')->willReturn(['secret_key' => 'sk_test', 'capture_on' => true]);
+
+        $prior = new KomojuOrder();
+        $prior->setOrder($order);
+        $prior->setKomojuSessionId('ses_card');
+        $repo = $this->createMock(StubRepository::class);
+        $repo->method('findOneBy')->willReturn(new KomojuPay());
+        $repo->method('findBy')->willReturn([$prior]);
+        $this->entityManager->method('getRepository')->willReturn($repo);
+
+        $client = $this->createMock(KomojuClient::class);
+        $client->method('cancelSession')
+            ->willReturn(['id' => 'ses_card', 'status' => 'cancelled', 'payment' => ['status' => 'pending']]);
+        $client->method('getStatusCode')->willReturn(200);
+        $client->expects($this->never())->method('createSession');
+        $this->clientFactory->method('create')->willReturn($client);
+        $this->purchaseFlow->expects($this->once())->method('rollback');
+
+        $this->expectException(ShoppingException::class);
+        try {
+            $this->payment->apply();
+        } finally {
+            $this->assertNull($prior->getCanceledAt());
+        }
     }
 
     public function testApplyStopsWhenPriorSessionCancellationFails()
