@@ -44,7 +44,9 @@ class KomojuConfigRepositoryTest extends TestCase
             ->disableOriginalConstructor()->onlyMethods(['findBy'])->getMock();
         $repository->method('findBy')->willReturn($rows);
         $property = new \ReflectionProperty(KomojuConfigRepository::class, 'eventDispatcher');
-        $property->setAccessible(true);
+        if (PHP_VERSION_ID < 80100) {
+            $property->setAccessible(true);
+        }
         $property->setValue($repository, $dispatcher);
         return $repository;
     }

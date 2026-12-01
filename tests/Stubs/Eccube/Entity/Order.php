@@ -17,9 +17,12 @@ class Order
     private $order_no;
     private $currency_code;
     private $pre_order_id;
+    private $email;
 
     public function getId() { return $this->id; }
     public function setId($id) { $this->id = $id; return $this; }
+    public function getEmail() { return $this->email; }
+    public function setEmail($email) { $this->email = $email; return $this; }
     public function getPayment() { return $this->Payment; }
     public function setPayment($Payment) { $this->Payment = $Payment; return $this; }
     public function getOrderStatus() { return $this->OrderStatus; }

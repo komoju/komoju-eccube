@@ -2,8 +2,13 @@
 
 namespace Tests\Komoju42\Controller;
 
+use Doctrine\ORM\EntityManagerInterface;
 use PHPUnit\Framework\TestCase;
 use Plugin\Komoju42\Controller\Admin\LogController;
+use Plugin\Komoju42\Entity\KomojuConfig;
+use Plugin\Komoju42\Repository\KomojuConfigRepository;
+use Plugin\Komoju42\Repository\KomojuLogRepository;
+use Tests\Komoju42\Support\QueryRecorder;
 
 class LogControllerTest extends TestCase
 {
@@ -33,6 +38,67 @@ class LogControllerTest extends TestCase
     public function testCsvExportDoesNotTreatBackslashAsEscape()
     {
         $this->assertSame("\"a\\\"\"b\"\n", $this->csvRow(['a\\"b']));
+    }
+
+    public function testKeywordSearchMatchesPercentUnderscoreAndBangLiterally()
+    {
+        $this->assertSame('%50!%!_off!!%', $this->searchParameters(['keyword' => '50%_off!'])['keyword']);
+    }
+
+    public function testDateToCoversTheWholeSelectedDay()
+    {
+        $dateTo = new \DateTime('2026-11-30');
+
+        $this->assertEquals(new \DateTime('2026-12-01'), $this->searchParameters(['date_to' => $dateTo])['date_to']);
+        $this->assertEquals(new \DateTime('2026-11-30'), $dateTo, 'the submitted search value is not modified');
+    }
+
+    /** @dataProvider retentions */
+    public function testPurgeDeletesOnlyLogsPastTheRetentionPeriod(?int $days, bool $purges)
+    {
+        $query = new QueryRecorder();
+        $configs = $this->createMock(KomojuConfigRepository::class);
+        $configs->method('get')->willReturn($days === null ? null : (new KomojuConfig())->setLogRetentionDays($days));
+        $entityManager = $this->createMock(EntityManagerInterface::class);
+        $entityManager->method('createQueryBuilder')->willReturn($query);
+
+        $this->invoke('purgeExpiredLogs', ['komoju_config_repo' => $configs, 'entityManager' => $entityManager]);
+
+        $this->assertSame($purges, $query->executed);
+        if ($purges) {
+            $this->assertEqualsWithDelta(strtotime("-$days days"), $query->parameters['cutoff']->getTimestamp(), 5);
+        }
+    }
+
+    public function retentions(): array
+    {
+        return ['not configured' => [null, false], 'kept forever' => [0, false], '30 days' => [30, true]];
+    }
+
+    private function searchParameters(array $searchData): array
+    {
+        $query = new QueryRecorder();
+        $logs = $this->getMockBuilder(KomojuLogRepository::class)->disableOriginalConstructor()->addMethods(['createQueryBuilder'])->getMock();
+        $logs->method('createQueryBuilder')->willReturn($query);
+        $this->invoke('buildSearchQuery', ['komoju_log_repo' => $logs], [$searchData]);
+        return $query->parameters;
+    }
+
+    private function invoke(string $method, array $properties, array $args = [])
+    {
+        $controller = (new \ReflectionClass(LogController::class))->newInstanceWithoutConstructor();
+        foreach ($properties as $name => $value) {
+            $property = new \ReflectionProperty(LogController::class, $name);
+            if (PHP_VERSION_ID < 80100) {
+                $property->setAccessible(true);
+            }
+            $property->setValue($controller, $value);
+        }
+        $reflection = new \ReflectionMethod(LogController::class, $method);
+        if (PHP_VERSION_ID < 80100) {
+            $reflection->setAccessible(true);
+        }
+        return $reflection->invokeArgs($controller, $args);
     }
 
     private function csvRow(array $values): string

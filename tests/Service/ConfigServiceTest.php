@@ -12,6 +12,8 @@ use Eccube\Common\EccubeConfig;
 use Eccube\Entity\Payment;
 use Eccube\Entity\PaymentOption;
 use PHPUnit\Framework\TestCase;
+use Eccube\Entity\Delivery;
+use Tests\Komoju42\Support\QueryRecorder;
 
 class ConfigServiceTest extends TestCase
 {
@@ -226,13 +228,139 @@ class ConfigServiceTest extends TestCase
         (new TestableConfigService($this->entityManager, $this->eccubeConfig, $this->clientFactory))
             ->retire($payment);
     }
+
+    public function testSyncRenamesReordersAddsDisabledMethodsAndRetiresDroppedOnes()
+    {
+        $konbini = (new KomojuPay())->setName('konbini')->setDispName('旧名')->setSortNo(5);
+        $droppedPayment = (new Payment())->setId(9)->setVisible(true);
+        $dropped = (new KomojuPay())->setName('linepay')->setPayment($droppedPayment);
+        $client = $this->createMock(KomojuClient::class);
+        $client->method('getStatusCode')->willReturn(200);
+        $client->method('getPaymentMethods')->willReturn(['data' => [
+            ['type_slug' => 'paypay', 'name_ja' => 'PayPay', 'name_en' => 'PayPay'],
+            ['type_slug' => 'konbini', 'name_ja' => '', 'name_en' => 'Konbini'],
+        ]]);
+        $this->clientFactory->method('create')->with('sk')->willReturn($client);
+        $this->repositories([KomojuPay::class => ['findBy' => [$konbini, $dropped]], PaymentOption::class => ['findBy' => []]]);
+        $this->entityManager->method('createQueryBuilder')->willReturn(new QueryRecorder(['getSingleScalarResult' => 7]));
+        $this->connection(1);
+        $this->recordWrites();
+
+        $this->assertTrue($this->service(['createPaymentsForKomojuPays'])->syncPaymentMethods('sk'));
+
+        [$added] = array_values(array_filter($this->persisted, fn ($e) => $e instanceof KomojuPay && $e->getName() === 'paypay'));
+        $this->assertSame([8, 'PayPay', 1, false], [$added->getId(), $added->getDispName(), $added->getSortNo(), $added->isEnabled()]);
+        $this->assertSame(['Konbini', 2], [$konbini->getDispName(), $konbini->getSortNo()]);
+        $this->assertSame([$dropped], $this->removed);
+        $this->assertNull($dropped->getPayment());
+        $this->assertFalse($droppedPayment->getVisible(), 'a dropped method that has orders is hidden, not deleted');
+    }
+
+    public function testCreatesAPaymentForEachNewMethodOnVisibleDeliveriesAndSyncsLinkedOnes()
+    {
+        $linkedPayment = (new Payment())->setId(3)->setMethod('旧名')->setVisible(true);
+        $linked = (new KomojuPay())->setName('konbini')->setDispName('コンビニ')->setEnabled(false)->setPayment($linkedPayment);
+        $new = (new KomojuPay())->setName('paypay')->setDispName('PayPay')->setEnabled(true);
+        $delivery = (new Delivery())->setId(1);
+        $this->repositories([
+            KomojuPay::class => ['findBy' => [$linked, $new]],
+            Payment::class => ['findOneBy' => (new Payment())->setSortNo(4)],
+            Delivery::class => ['findBy' => fn ($criteria) => $criteria === ['visible' => true] ? [$delivery] : []],
+            PaymentOption::class => ['findOneBy' => null],
+        ]);
+
+        $this->service(['cleanupOrphanedPayments'])->createPaymentsForKomojuPays();
+
+        $created = $new->getPayment();
+        $this->assertSame([KomojuPayment::class, 'PayPay', true, 5], [$created->getMethodClass(), $created->getMethod(), $created->getVisible(), $created->getSortNo()]);
+        $this->assertSame([$created], array_map(fn ($option) => $option->getPayment(), $delivery->getPaymentOptions()));
+        $this->assertSame(['コンビニ', false], [$linkedPayment->getMethod(), $linkedPayment->getVisible()]);
+    }
+
+    public function testOrphanedDuplicateHandsItsOrdersToTheActivePaymentAndStraysAreRetired()
+    {
+        $active = new Payment();
+        $payments = [10 => $active->setId(10), 20 => (new Payment())->setId(20)->setMethod('konbini'), 30 => (new Payment())->setId(30)->setMethod('bit_cash')];
+        $this->repositories([
+            KomojuPay::class => ['findBy' => [(new KomojuPay())->setName('konbini')->setPayment($active)]],
+            Payment::class => ['findBy' => array_values($payments), 'find' => fn ($id) => $payments[$id]],
+            PaymentOption::class => ['findBy' => []],
+        ]);
+        $this->connection(0)->expects($this->once())->method('executeStatement')
+            ->with('UPDATE dtb_order SET payment_id = ? WHERE payment_id = ?', [10, 20]);
+        // The second pass re-reads the database, where the migrated duplicate is already gone.
+        $this->entityManager->method('createQueryBuilder')->willReturn(new QueryRecorder([
+            'getSingleColumnResult' => [10], 'getArrayResult' => [['id' => 10], ['id' => 30]],
+        ]));
+        $this->recordWrites();
+
+        $this->service()->cleanup();
+
+        $this->assertSame([$payments[20], $payments[30]], $this->removed);
+    }
+
+    private $persisted = [];
+    private $removed = [];
+
+    private function service(array $skip = []): TestableConfigService
+    {
+        $service = new TestableConfigService($this->entityManager, $this->eccubeConfig, $this->clientFactory);
+        $service->skip = $skip;
+        return $service;
+    }
+
+    /** @param array<string, array<string, mixed>> $results repository class => [method => result or Closure] */
+    private function repositories(array $results): void
+    {
+        $map = [];
+        foreach ($results as $class => $methods) {
+            $repository = $this->createMock(StubConfigRepository::class);
+            foreach ($methods as $method => $result) {
+                $repository->method($method)->willReturnCallback($result instanceof \Closure ? $result : fn () => $result);
+            }
+            $map[] = [$class, $repository];
+        }
+        $this->entityManager->method('getRepository')->willReturnMap($map);
+    }
+
+    private function connection(int $ordersPerPayment): \Doctrine\DBAL\Connection
+    {
+        $connection = $this->createMock(\Doctrine\DBAL\Connection::class);
+        $connection->method('fetchOne')->willReturn($ordersPerPayment);
+        $this->entityManager->method('getConnection')->willReturn($connection);
+        return $connection;
+    }
+
+    private function recordWrites(): void
+    {
+        $this->entityManager->method('persist')->willReturnCallback(function ($entity) { $this->persisted[] = $entity; });
+        $this->entityManager->method('remove')->willReturnCallback(function ($entity) { $this->removed[] = $entity; });
+    }
 }
 
 class TestableConfigService extends ConfigService
 {
+    /** Chained steps to skip so a test isolates one: 'createPaymentsForKomojuPays', 'cleanupOrphanedPayments'. */
+    public $skip = [];
+
     public function retire(Payment $Payment)
     {
         $this->retirePayment($Payment);
+    }
+
+    public function cleanup()
+    {
+        parent::cleanupOrphanedPayments();
+    }
+
+    public function createPaymentsForKomojuPays()
+    {
+        if (!in_array(__FUNCTION__, $this->skip, true)) { parent::createPaymentsForKomojuPays(); }
+    }
+
+    protected function cleanupOrphanedPayments()
+    {
+        if (!in_array(__FUNCTION__, $this->skip, true)) { parent::cleanupOrphanedPayments(); }
     }
 }
 
@@ -243,6 +371,7 @@ class StubConfigRepository
 {
     public function getConfigByOrder($order = null) { return []; }
     public function get() { return null; }
+    public function find($id) { return null; }
     public function findOneBy(array $criteria) { return null; }
     public function findBy(array $criteria, ?array $orderBy = null) { return []; }
 }
