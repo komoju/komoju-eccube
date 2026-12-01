@@ -5,33 +5,36 @@
         <div class="ec-pageHeader">
             <h1>{{ 'komoju_payment.shopping.pending_title'|trans }}</h1>
         </div>
-        <div class="ec-off1Grid">
-            <div class="ec-off1Grid__cell">
+    </div>
+    <div class="ec-cartCompleteRole">
+        <div class="ec-off3Grid ec-text-ac">
+            <div class="ec-off3Grid__cell">
+                <p class="ec-reportDescription">
+                    {% if session_id %}
+                        {{ 'komoju_payment.shopping.pending_return_help'|trans }}
+                        {% if order_no %}
+                            <br><br><strong>{{ 'komoju_payment.shopping.pending_order_no'|trans({'%order_no%': order_no}) }}</strong>
+                        {% endif %}
+                    {% else %}
+                        {# Not the browser that started the payment: it cannot check, so point to the email. #}
+                        {{ 'komoju_payment.shopping.pending_other_browser'|trans }}
+                    {% endif %}
+                </p>
+                {% if session_id and return_error %}
+                    <p class="ec-reportDescription" role="alert">{{ 'komoju_payment.shopping.pending_return_failed'|trans }}</p>
+                {% endif %}
+            </div>
+        </div>
+        <div class="ec-off4Grid">
+            <div class="ec-off4Grid__cell">
                 {% if session_id %}
-                    <p style="margin-bottom: 16px;">{{ 'komoju_payment.shopping.pending_return_help'|trans }}</p>
-                    {% if order_no %}
-                        <p style="margin-bottom: 16px;">{{ 'komoju_payment.shopping.pending_order_no'|trans({'%order_no%': order_no}) }}</p>
-                    {% endif %}
-                    {% if return_error %}
-                        <p role="alert">{{ 'komoju_payment.shopping.pending_return_failed'|trans }}</p>
-                    {% endif %}
-                    <div class="ec-off4Grid" style="margin-bottom: 16px;">
-                        <div class="ec-off4Grid__cell">
-                            <form id="komoju-return-checkout" method="post" action="{{ path('Komoju42_session_checkout', {session_id: session_id}) }}">
-                                <input type="hidden" name="_token" value="{{ csrf_token('komoju_checkout_' ~ session_id) }}">
-                                <button type="submit" class="ec-blockBtn">{{ 'komoju_payment.shopping.return_to_checkout'|trans }}</button>
-                            </form>
-                        </div>
-                    </div>
-                    <p><a href="{{ path('contact') }}">{{ 'komoju_payment.shopping.contact_shop'|trans }}</a></p>
+                    <form id="komoju-return-checkout" method="post" action="{{ path('Komoju42_session_checkout', {session_id: session_id}) }}">
+                        <input type="hidden" name="_token" value="{{ csrf_token('komoju_checkout_' ~ session_id) }}">
+                        <button type="submit" class="ec-blockBtn--cancel">{{ 'komoju_payment.shopping.return_to_checkout'|trans }}</button>
+                    </form>
+                    <p class="ec-text-ac" style="margin-top: 16px;"><a href="{{ path('contact') }}">{{ 'komoju_payment.shopping.contact_shop'|trans }}</a></p>
                 {% else %}
-                    {# Not the browser that started the payment: it cannot check, so point to the email. #}
-                    <p style="margin-bottom: 32px;">{{ 'komoju_payment.shopping.pending_other_browser'|trans }}</p>
-                    <div class="ec-off4Grid">
-                        <div class="ec-off4Grid__cell">
-                            <a class="ec-blockBtn" href="{{ path('contact') }}">{{ 'komoju_payment.shopping.contact_shop'|trans }}</a>
-                        </div>
-                    </div>
+                    <a class="ec-blockBtn--cancel" href="{{ path('contact') }}">{{ 'komoju_payment.shopping.contact_shop'|trans }}</a>
                 {% endif %}
             </div>
         </div>
