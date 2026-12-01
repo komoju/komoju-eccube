@@ -141,11 +141,10 @@ komoju_payment.shopping.payment_failed: お支払いが失敗しました
 komoju_payment.shopping.payment_cancelled: お支払いは完了していません。このご注文の料金は請求されません。
 komoju_payment.shopping.payment_pending: お支払いを確認しています。完了までしばらくお待ちください。
 komoju_payment.shopping.pending_title: お支払い状況を確認しています
-komoju_payment.shopping.pending_help: 確認ができ次第、自動で画面が切り替わります。もう一度お支払いをする必要はありません。
-komoju_payment.shopping.pending_progress: 確認中です…
+komoju_payment.shopping.pending_return_help: お支払いが完了している場合は、そのままお待ちください。やり直す場合は、下のボタンを押してください。決済の取消しを確認してから、ご注文手続きに戻ります。
+komoju_payment.shopping.return_to_checkout: ご注文手続きに戻る
+komoju_payment.shopping.pending_return_failed: 決済の取消しを確認できませんでした。しばらくしてから再度お試しいただくか、店舗へお問い合わせください。
 komoju_payment.shopping.pending_order_no: "ご注文番号：%order_no%"
-komoju_payment.shopping.pending_delayed: 確認に時間がかかっています。このページで引き続き確認します。新しい注文でお支払いをやり直さず、状況が変わらない場合はご注文番号を添えて店舗へお問い合わせください。
-komoju_payment.shopping.pending_noscript: 確認に時間がかかる場合があります。新しい注文でお支払いをやり直さず、しばらくしてからこのページを再読み込みしてください。状況が変わらない場合はご注文番号を添えて店舗へお問い合わせください。
 komoju_payment.shopping.pending_other_browser: このブラウザではお支払い状況を確認できません。お支払いが完了している場合は、ご注文の確認メールが届きます。新しい注文でお支払いをやり直さず、メールが届かない場合は店舗へお問い合わせください。
 komoju_payment.shopping.contact_shop: 店舗に問い合わせる
 komoju_payment.shopping.checkout_locked: お支払い状況を確認しています。カートを開くと状況を確認できます。

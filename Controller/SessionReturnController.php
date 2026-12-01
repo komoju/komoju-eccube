@@ -46,6 +46,7 @@ class SessionReturnController extends AbstractController
     private $statusPoll = false;
     /** Shown only to the browser that started the payment, so it can quote it to the shop. */
     private $pendingOrderNo;
+    private $checkoutReturnFailed = false;
 
     public function __construct(
         EntityManagerInterface $entityManager,
@@ -94,22 +95,23 @@ class SessionReturnController extends AbstractController
     }
 
     /**
-     * The cart/checkout guard sends the customer here instead of a recovery menu:
-     * coming back to the shop means leaving the open payment. A session not yet
-     * paid is closed, and checkout reopens once nothing on it can take money;
-     * otherwise the customer waits on the pending page, or sees the accepted order.
-     * The token keeps another site from closing the session with a link.
-     * @Route("/plugin/Komoju42/session/checkout", name="Komoju42_session_checkout", methods={"GET"})
+     * GET handles cart reentry without interrupting an in-flight payment.
+     * Only an explicit, CSRF-protected POST may cancel a pending payment.
+     * Both paths require the browser that started the checkout.
+     * @Route("/plugin/Komoju42/session/checkout", name="Komoju42_session_checkout", methods={"GET", "POST"})
      */
     public function sessionCheckout(Request $request){
         $this->releaseRoute = $request->query->get('to') === 'cart' ? 'cart' : 'shopping';
-        $retire = $this->isCsrfTokenValid('komoju_checkout_' . $request->query->get('session_id'), $request->query->get('_token'));
-        return $this->handleReturn($request, true, $retire);
+        $explicitReturn = $request->getMethod() === 'POST';
+        $token = $explicitReturn ? $request->request->get('_token') : $request->query->get('_token');
+        $retire = $this->isCsrfTokenValid('komoju_checkout_' . $request->query->get('session_id'), $token);
+        return $this->handleReturn($request, true, $retire, $retire && $explicitReturn);
     }
 
-    private function handleReturn(Request $request, $browserOnly, $retire = false){
+    private function handleReturn(Request $request, $browserOnly, $retire = false, $cancelPending = false){
         $this->pendingSessionId = null;
         $this->pendingOrderNo = null;
+        $this->checkoutReturnFailed = false;
         $session_id = $request->query->get('session_id');
         // Until the callback state is verified, the caller is anonymous: never write
         // to the plugin's DB log here (unbounded rows, caller-chosen text).
@@ -189,16 +191,19 @@ class SessionReturnController extends AbstractController
             return $this->redirectToShopping('komoju_payment.shopping.payment_pending');
         }
 
-        // Returning to the shop leaves the open payment: KOMOJU's "back" link with
-        // nothing submitted, or the cart/checkout guard with nothing paid. Close the
-        // session; the release below reopens checkout once nothing on it can be paid.
+        // Plain returns only close unsubmitted payments. The explicit checkout
+        // button may also request cancellation of a pending payment, but release
+        // still requires a closed session and a terminal payment below.
         $paymentAbsent = array_key_exists('payment', $session) && $session['payment'] === null;
         $unpaid = $retire ? $this->reservations->paymentDeadOrAbsent($session) : $paymentAbsent;
+        $unpaid = $unpaid || ($cancelPending && ($session['payment']['status'] ?? null) === 'pending');
         if((!$browserOnly || $retire) && $browserAuthorized && ($session['status'] ?? null) === 'pending'
             && $unpaid && $Order->getOrderStatus()->getId() == OrderStatus::PENDING){
             $closed = $this->reservations->closeSession($komoju_client, $session_id, $Order->getId());
             if(is_array($closed) && ($closed['id'] ?? null) === $session_id){
                 $session = $closed;
+            }elseif($cancelPending){
+                $this->checkoutReturnFailed = true;
             }
         }
 
@@ -453,6 +458,7 @@ class SessionReturnController extends AbstractController
             'title' => trans('komoju_payment.shopping.pending_title'),
             'session_id' => $this->pendingSessionId,
             'order_no' => $this->pendingOrderNo,
+            'return_error' => $this->checkoutReturnFailed,
         ]);
         $response->headers->set('Cache-Control', 'no-store, private');
         $response->headers->set('Referrer-Policy', 'no-referrer');

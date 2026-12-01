@@ -141,11 +141,10 @@ komoju_payment.shopping.payment_failed: Payment failed.
 komoju_payment.shopping.payment_cancelled: Your payment was not completed. You won't be charged for this order.
 komoju_payment.shopping.payment_pending: We are confirming your payment. Please wait a moment for it to complete.
 komoju_payment.shopping.pending_title: Confirming your payment
-komoju_payment.shopping.pending_help: This page will update automatically. You don't need to submit another payment.
-komoju_payment.shopping.pending_progress: Checking…
+komoju_payment.shopping.pending_return_help: If you have finished paying, please wait. To try again, use the button below. We will return you to checkout once cancellation is confirmed.
+komoju_payment.shopping.return_to_checkout: Return to checkout
+komoju_payment.shopping.pending_return_failed: We could not confirm cancellation. Please try again shortly or contact the shop.
 komoju_payment.shopping.pending_order_no: "Order number: %order_no%"
-komoju_payment.shopping.pending_delayed: This is taking longer than usual. This page keeps checking. Please don't pay again with a new order; if nothing changes, contact the shop with your order number.
-komoju_payment.shopping.pending_noscript: This can take a while. Please don't pay again with a new order; reload this page in a little while. If nothing changes, contact the shop with your order number.
 komoju_payment.shopping.pending_other_browser: We can't check this payment from this browser. If your payment went through, you'll receive an order confirmation email. Please don't pay again with a new order; if no email arrives, contact the shop.
 komoju_payment.shopping.contact_shop: Contact the shop
 komoju_payment.shopping.checkout_locked: We're confirming your payment. Open your cart to see its status.

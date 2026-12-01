@@ -69,9 +69,9 @@ class PendingReservationService
     /**
      * True when nothing can still move money on this payment: it is absent, or in
      * a terminal dead status. 'pending' (including mid-3DS or a wallet app the
-     * customer hasn't confirmed yet) is deliberately NOT dead: callers must never
-     * ask KOMOJU to close a session, or treat its reservation as releasable, while
-     * a payment could still succeed.
+     * customer hasn't confirmed yet) is deliberately NOT dead. An explicit cancel
+     * request may close its session, but the reservation must remain held until
+     * the payment can no longer succeed.
      */
     public function paymentDeadOrAbsent(array $session): bool
     {
