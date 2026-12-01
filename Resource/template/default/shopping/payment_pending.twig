@@ -8,27 +8,22 @@
         <div class="ec-off1Grid">
             <div class="ec-off1Grid__cell">
                 {% if session_id %}
-                    <p style="margin-bottom: 16px;">{{ 'komoju_payment.shopping.pending_help'|trans }}</p>
+                    <p style="margin-bottom: 16px;">{{ 'komoju_payment.shopping.pending_return_help'|trans }}</p>
                     {% if order_no %}
                         <p style="margin-bottom: 16px;">{{ 'komoju_payment.shopping.pending_order_no'|trans({'%order_no%': order_no}) }}</p>
                     {% endif %}
-                    <p id="komoju-pending-progress" role="status" aria-live="polite" style="margin-bottom: 32px;">{{ 'komoju_payment.shopping.pending_progress'|trans }}</p>
-                    <div id="komoju-pending-delayed" role="status" aria-live="polite" hidden>
-                        <p style="margin-bottom: 32px;">{{ 'komoju_payment.shopping.pending_delayed'|trans }}</p>
-                        <div class="ec-off4Grid">
-                            <div class="ec-off4Grid__cell">
-                                <a class="ec-blockBtn" href="{{ path('contact') }}">{{ 'komoju_payment.shopping.contact_shop'|trans }}</a>
-                            </div>
+                    {% if return_error %}
+                        <p role="alert">{{ 'komoju_payment.shopping.pending_return_failed'|trans }}</p>
+                    {% endif %}
+                    <div class="ec-off4Grid" style="margin-bottom: 16px;">
+                        <div class="ec-off4Grid__cell">
+                            <form id="komoju-return-checkout" method="post" action="{{ path('Komoju42_session_checkout', {session_id: session_id}) }}">
+                                <input type="hidden" name="_token" value="{{ csrf_token('komoju_checkout_' ~ session_id) }}">
+                                <button type="submit" class="ec-blockBtn">{{ 'komoju_payment.shopping.return_to_checkout'|trans }}</button>
+                            </form>
                         </div>
                     </div>
-                    <noscript>
-                        <p style="margin-bottom: 32px;">{{ 'komoju_payment.shopping.pending_noscript'|trans }}</p>
-                        <div class="ec-off4Grid">
-                            <div class="ec-off4Grid__cell">
-                                <a class="ec-blockBtn" href="{{ path('contact') }}">{{ 'komoju_payment.shopping.contact_shop'|trans }}</a>
-                            </div>
-                        </div>
-                    </noscript>
+                    <p><a href="{{ path('contact') }}">{{ 'komoju_payment.shopping.contact_shop'|trans }}</a></p>
                 {% else %}
                     {# Not the browser that started the payment: it cannot check, so point to the email. #}
                     <p style="margin-bottom: 32px;">{{ 'komoju_payment.shopping.pending_other_browser'|trans }}</p>
@@ -53,16 +48,13 @@
                 var url = {{ path('Komoju42_session_status', {session_id: session_id})|json_encode|raw }};
                 var started = Date.now();
                 var FAST_FOR = 30000, STOP_AFTER = 600000;
-                var progress = document.getElementById('komoju-pending-progress');
-                var delayed = document.getElementById('komoju-pending-delayed');
-                var busy = false, timer = null;
+                var busy = false, submitting = false, timer = null;
 
                 function schedule() {
-                    var elapsed = Date.now() - started;
-                    if (elapsed >= FAST_FOR) {
-                        progress.hidden = true;
-                        delayed.hidden = false;
+                    if (submitting) {
+                        return;
                     }
+                    var elapsed = Date.now() - started;
                     var wait = elapsed < FAST_FOR ? 2000 : 10000;
                     clearTimeout(timer);
                     if (elapsed + wait <= STOP_AFTER) {
@@ -76,7 +68,7 @@
                 }
 
                 function poll() {
-                    if (busy) {
+                    if (busy || submitting || Date.now() - started >= STOP_AFTER) {
                         return;
                     }
                     busy = true;
@@ -86,6 +78,9 @@
                     xhr.setRequestHeader('Accept', 'application/json');
                     xhr.timeout = 8000;
                     xhr.onload = function () {
+                        if (submitting) {
+                            return;
+                        }
                         var data = null;
                         try {
                             data = JSON.parse(xhr.responseText);
@@ -103,6 +98,11 @@
                     xhr.ontimeout = done;
                     xhr.send();
                 }
+
+                document.getElementById('komoju-return-checkout').addEventListener('submit', function () {
+                    submitting = true;
+                    clearTimeout(timer);
+                });
 
                 document.addEventListener('visibilitychange', function () {
                     if (document.visibilityState === 'visible' && !busy) {
