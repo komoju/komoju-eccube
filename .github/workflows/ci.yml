@@ -43,8 +43,9 @@ jobs:
       - uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # 2.37.2
         with:
           php-version: ${{ matrix.php }}
+          coverage: pcov
       - run: composer install --no-interaction --prefer-dist --no-progress
-      - run: vendor/bin/phpunit
+      - run: vendor/bin/phpunit --coverage-text
 
   compatibility:
     name: EC-CUBE ${{ matrix.eccube }}
