@@ -129,7 +129,7 @@ class PluginManagerTest extends TestCase
         $this->manager->update(['code' => 'Komoju42'], $this->container);
 
         $this->assertSame($before, $this->snapshot());
-        $this->assertFalse($this->payments[2]->getVisible());
+        $this->assertFalse($this->payments[2]->isVisible());
     }
 
     public function testDisableUpdateEnableRestoresExactlyThePreviousSelection(): void
@@ -143,7 +143,7 @@ class PluginManagerTest extends TestCase
             $this->manager->disable([], $this->container);
             $this->manager->disable([], $this->container);
             $this->manager->update(['code' => 'Komoju42'], $this->container);
-            $this->assertSame([false, false, false], array_map(fn ($pay) => $pay->getVisible(), $this->payments));
+            $this->assertSame([false, false, false], array_map(fn ($pay) => $pay->isVisible(), $this->payments));
             $this->manager->enable([], $this->container);
             $this->assertSame($before, $this->snapshot());
             $this->assertSame(['credit_card', 'paypay', 'konbini'], array_map(fn ($pay) => $pay->getName(), $this->methods));
@@ -264,7 +264,7 @@ class PluginManagerTest extends TestCase
     {
         return [
             array_map(fn ($pay) => [
-                $pay->getId(), $pay->getMethod(), $pay->getVisible(),
+                $pay->getId(), $pay->getMethod(), $pay->isVisible(),
                 $pay->getSortNo(), $pay->getCharge(), $pay->getRuleMin(), $pay->getRuleMax(),
             ], $this->payments),
             array_map(fn ($option) => [$option->getPaymentId(), $option->getDeliveryId()], $this->options),

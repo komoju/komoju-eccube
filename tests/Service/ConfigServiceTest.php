@@ -150,6 +150,136 @@ class ConfigServiceTest extends TestCase
         $this->assertFalse($this->service->hasPaymentMethods());
     }
 
+    public function testResumeOnlySelectedMethodsPreservesShopSettingsAndPendingSnapshots()
+    {
+        $selected = (new Payment())->setId(10)->setMethodClass(KomojuPayment::class)
+            ->setMethod('Shop card')->setVisible(false)->setSortNo(9)
+            ->setCharge(350)->setRuleMin(1500)->setRuleMax(75000);
+        $unassigned = (new Payment())->setId(11)->setMethodClass(KomojuPayment::class)
+            ->setMethod('Shop konbini')->setVisible(false);
+        $hidden = (new Payment())->setId(12)->setMethodClass(KomojuPayment::class)->setVisible(false);
+        $visible = (new Payment())->setId(13)->setMethodClass(KomojuPayment::class)->setVisible(true);
+        $foreign = (new Payment())->setId(14)->setMethodClass('OtherPayment')->setVisible(false);
+        $orphan = (new Payment())->setId(15)->setMethodClass(KomojuPayment::class)->setVisible(false);
+        $card = (new KomojuPay())->setName('credit_card')->setDispName('API card')
+            ->setSortNo(1)->setEnabled(false)->setPayment($selected)->setVisibilityBeforeDisable(false);
+        $konbini = (new KomojuPay())->setName('konbini')->setPayment($unassigned)->setVisibilityBeforeDisable(false);
+        $hiddenMethod = (new KomojuPay())->setPayment($hidden)->setVisibilityBeforeDisable(false);
+        $visibleMethod = (new KomojuPay())->setPayment($visible)->setVisibilityBeforeDisable(true);
+        $foreignMethod = (new KomojuPay())->setPayment($foreign)->setVisibilityBeforeDisable(false);
+        $untouched = [$hidden, $visible, $foreign, $orphan, $hiddenMethod, $visibleMethod, $foreignMethod];
+        $before = serialize($untouched);
+        $delivery = (new Delivery())->setId(1)->setVisible(true);
+        $option = (new PaymentOption())->setPayment($selected)->setDelivery($delivery);
+        $delivery->addPaymentOption($option);
+        $setup = ['methods' => [
+            ['id' => 10, 'name' => 'Shop card', 'visible' => true, 'has_delivery' => true],
+            ['id' => 11, 'name' => 'Shop konbini', 'visible' => true, 'has_delivery' => false],
+        ], 'ready' => true];
+        $this->entityManager->method('createQueryBuilder')->willReturn(new QueryRecorder(['getResult' => [$card, $konbini]]));
+        $connection = $this->connection(0);
+        $connection->method('fetchAllAssociative')->willReturn($setup['methods']);
+        $connection->expects($this->exactly(2))->method('beginTransaction');
+        $connection->expects($this->exactly(2))->method('commit');
+        $connection->expects($this->never())->method('rollBack');
+        $this->entityManager->expects($this->exactly(3))->method('flush');
+        $this->entityManager->expects($this->never())->method('remove');
+        $this->availableMethods();
+        $this->repositories([
+            KomojuConfig::class => ['getConfigByOrder' => ['secret_key' => 'sk_saved']],
+            KomojuPay::class => ['findBy' => [$card, $konbini, $hiddenMethod, $visibleMethod]],
+            MailTemplate::class => ['findOneBy' => new MailTemplate()],
+        ]);
+
+        for ($attempt = 0; $attempt < 2; $attempt++) {
+            $this->assertSame($setup, $this->service->resumePaymentMethods([10, 11, 10]));
+            $this->assertTrue($selected->isVisible());
+            $this->assertTrue($unassigned->isVisible());
+            $this->assertNull($card->getVisibilityBeforeDisable());
+            $this->assertNull($konbini->getVisibilityBeforeDisable());
+            $this->assertSame($before, serialize($untouched));
+            $this->assertSame(['Shop card', 9, 350, 1500, 75000, KomojuPayment::class], [
+                $selected->getMethod(), $selected->getSortNo(), $selected->getCharge(),
+                $selected->getRuleMin(), $selected->getRuleMax(), $selected->getMethodClass(),
+            ]);
+            $this->assertSame(['credit_card', 'API card', 1, false, $selected], [
+                $card->getName(), $card->getDispName(), $card->getSortNo(), $card->isEnabled(), $card->getPayment(),
+            ]);
+            $this->assertSame([$option], $delivery->getPaymentOptions());
+            $this->assertSame($delivery, $option->getDelivery());
+            $this->assertSame($selected, $option->getPayment());
+        }
+
+        $this->service->enablePlugin();
+        $this->assertTrue($selected->isVisible(), 'An old hidden snapshot must not undo explicit resumption.');
+        $this->assertTrue($unassigned->isVisible());
+        $this->assertFalse($hidden->isVisible());
+        $this->assertTrue($visible->isVisible());
+    }
+
+    /** @dataProvider invalidResumeSelections */
+    public function testResumeRejectsMalformedSelectionBeforeDatabaseAccess(array $selection)
+    {
+        $this->entityManager->expects($this->never())->method('getConnection');
+        $this->entityManager->expects($this->never())->method('createQueryBuilder');
+        $this->entityManager->expects($this->never())->method('flush');
+        $this->expectException(\InvalidArgumentException::class);
+
+        $this->service->resumePaymentMethods($selection);
+    }
+
+    public function invalidResumeSelections(): array
+    {
+        return [
+            'empty' => [[]],
+            'zero' => [[0]],
+            'negative' => [[-1]],
+            'numeric string' => [['10']],
+            'decimal' => [[10.0]],
+            'true' => [[true]],
+            'false' => [[false]],
+            'null' => [[null]],
+            'nested array' => [[[10]]],
+            'valid followed by invalid' => [[10, '11']],
+        ];
+    }
+
+    /** @dataProvider unavailableResumeSelections */
+    public function testResumeRejectsEntireSelectionWhenAnyIdIsUnavailable(array $selection)
+    {
+        $this->availableMethods();
+        $this->repositories([KomojuConfig::class => ['getConfigByOrder' => ['secret_key' => 'sk_saved']]]);
+        $payment = (new Payment())->setId(10)->setMethodClass(KomojuPayment::class)->setVisible(false);
+        $pay = (new KomojuPay())->setName('credit_card')->setPayment($payment)->setVisibilityBeforeDisable(false);
+        $found = in_array(10, $selection, true) ? [$pay] : [];
+        $this->entityManager->method('createQueryBuilder')->willReturn(new QueryRecorder(['getResult' => $found]));
+        $connection = $this->connection(0);
+        $connection->method('isTransactionActive')->willReturn(true);
+        $connection->expects($this->once())->method('beginTransaction');
+        $connection->expects($this->once())->method('rollBack');
+        $connection->expects($this->never())->method('commit');
+        $this->entityManager->expects($this->never())->method('persist');
+        $this->entityManager->expects($this->never())->method('flush');
+
+        try {
+            $this->service->resumePaymentMethods($selection);
+            $this->fail('No part of an unavailable selection may be resumed.');
+        } catch (\InvalidArgumentException $e) {
+            $this->assertFalse($payment->isVisible());
+            $this->assertFalse($pay->getVisibilityBeforeDisable());
+        }
+    }
+
+    public function unavailableResumeSelections(): array
+    {
+        return [
+            'unknown alone' => [[999]],
+            'known and unknown' => [[10, 999]],
+            'known and foreign' => [[10, 14]],
+            'orphan' => [[15]],
+        ];
+    }
+
     // --- disablePlugin ---
 
     public function testDisableAndEnableRestoreShopVisibilityWithoutChangingDeliveryChoices()
@@ -171,18 +301,18 @@ class ConfigServiceTest extends TestCase
         for ($cycle = 0; $cycle < 2; $cycle++) {
             for ($attempt = 0; $attempt < 2; $attempt++) {
                 $this->service->disablePlugin();
-                $this->assertFalse($visible->getVisible());
-                $this->assertFalse($hidden->getVisible());
-                $this->assertFalse($orphan->getVisible());
+                $this->assertFalse($visible->isVisible());
+                $this->assertFalse($hidden->isVisible());
+                $this->assertFalse($orphan->isVisible());
                 $this->assertTrue($card->getVisibilityBeforeDisable());
                 $this->assertFalse($konbini->getVisibilityBeforeDisable());
                 $this->assertFalse($card->isEnabled());
                 $this->assertTrue($konbini->isEnabled());
             }
             $this->service->enablePlugin();
-            $this->assertTrue($visible->getVisible());
-            $this->assertFalse($hidden->getVisible());
-            $this->assertFalse($orphan->getVisible());
+            $this->assertTrue($visible->isVisible());
+            $this->assertFalse($hidden->isVisible());
+            $this->assertFalse($orphan->isVisible());
             $this->assertNull($card->getVisibilityBeforeDisable());
             $this->assertNull($konbini->getVisibilityBeforeDisable());
             $this->assertSame('Shop card name', $visible->getMethod());
@@ -193,8 +323,8 @@ class ConfigServiceTest extends TestCase
         $hidden->setVisible(true);
         for ($attempt = 0; $attempt < 2; $attempt++) {
             $this->service->enablePlugin();
-            $this->assertFalse($visible->getVisible());
-            $this->assertTrue($hidden->getVisible());
+            $this->assertFalse($visible->isVisible());
+            $this->assertTrue($hidden->isVisible());
         }
     }
 
@@ -226,7 +356,7 @@ class ConfigServiceTest extends TestCase
 
         $this->service->enablePlugin();
 
-        $this->assertSame([false, true, false, true], array_map(fn ($pay) => $pay->getPayment()->getVisible(), $methods));
+        $this->assertSame([false, true, false, true], array_map(fn ($pay) => $pay->getPayment()->isVisible(), $methods));
     }
 
     public function testEnableWithoutPaymentsStillInitializesMailTemplate()
@@ -257,12 +387,12 @@ class ConfigServiceTest extends TestCase
         ]);
 
         $this->service->disablePlugin();
-        $this->assertFalse($orphan->getVisible());
+        $this->assertFalse($orphan->isVisible());
         $this->assertNull($unlinked->getVisibilityBeforeDisable());
         $this->assertTrue($missing->getVisibilityBeforeDisable());
 
         $this->service->enablePlugin();
-        $this->assertFalse($orphan->getVisible());
+        $this->assertFalse($orphan->isVisible());
         $this->assertNull($missing->getVisibilityBeforeDisable());
     }
 
@@ -288,7 +418,7 @@ class ConfigServiceTest extends TestCase
         $method->setPayment($replacement);
         $this->service->enablePlugin();
 
-        $this->assertFalse($replacement->getVisible());
+        $this->assertFalse($replacement->isVisible());
     }
 
     public function mappingChanges(): array
@@ -314,7 +444,7 @@ class ConfigServiceTest extends TestCase
         $method->setPaymentId(1)->setPayment($payment);
         $this->service->enablePlugin();
 
-        $this->assertTrue($payment->getVisible());
+        $this->assertTrue($payment->isVisible());
     }
 
     public function testRetireReferencedPaymentHidesInsteadOfDeleting()
@@ -336,7 +466,7 @@ class ConfigServiceTest extends TestCase
         (new TestableConfigService($this->entityManager, $this->eccubeConfig, $this->clientFactory))
             ->retire($payment);
 
-        $this->assertFalse($payment->getVisible());
+        $this->assertFalse($payment->isVisible());
     }
 
     public function testRetireUnreferencedPaymentDeletesIt()
@@ -380,7 +510,7 @@ class ConfigServiceTest extends TestCase
         $this->assertSame(['Konbini', 2], [$konbini->getDispName(), $konbini->getSortNo()]);
         $this->assertSame([$dropped], $this->removed);
         $this->assertNull($dropped->getPayment());
-        $this->assertFalse($droppedPayment->getVisible(), 'a dropped method that has orders is hidden, not deleted');
+        $this->assertFalse($droppedPayment->isVisible(), 'a dropped method that has orders is hidden, not deleted');
     }
 
     public function testNewPaymentsAreHiddenAndExistingShopSettingsArePreserved()
@@ -403,10 +533,10 @@ class ConfigServiceTest extends TestCase
         $this->service(['cleanupOrphanedPayments'])->createPaymentsForKomojuPays();
 
         $created = $new->getPayment();
-        $this->assertSame([KomojuPayment::class, 'PayPay', false, 8], [$created->getMethodClass(), $created->getMethod(), $created->getVisible(), $created->getSortNo()]);
+        $this->assertSame([KomojuPayment::class, 'PayPay', false, 8], [$created->getMethodClass(), $created->getMethod(), $created->isVisible(), $created->getSortNo()]);
         $this->assertSame([$option], $delivery->getPaymentOptions());
-        $this->assertSame(['Shop name', false, 250, 1000, 50000, 7], [$hidden->getMethod(), $hidden->getVisible(), $hidden->getCharge(), $hidden->getRuleMin(), $hidden->getRuleMax(), $hidden->getSortNo()]);
-        $this->assertTrue($visible->getVisible());
+        $this->assertSame(['Shop name', false, 250, 1000, 50000, 7], [$hidden->getMethod(), $hidden->isVisible(), $hidden->getCharge(), $hidden->getRuleMin(), $hidden->getRuleMax(), $hidden->getSortNo()]);
+        $this->assertTrue($visible->isVisible());
     }
 
     public function testSyncPreservesShopChoicesAndAddsOnlyHiddenUnassignedMethods()
@@ -446,7 +576,7 @@ class ConfigServiceTest extends TestCase
         for ($attempt = 0; $attempt < 2; $attempt++) {
             $this->assertTrue($this->service(['cleanupOrphanedPayments'])->syncPaymentMethods('sk'));
             $this->assertSame([1, 2, 3, 4], array_map(fn ($pay) => $pay->getId(), $methods));
-            $this->assertSame([true, false, false, false], array_map(fn ($pay) => $pay->getPayment()->getVisible(), $methods));
+            $this->assertSame([true, false, false, false], array_map(fn ($pay) => $pay->getPayment()->isVisible(), $methods));
             $this->assertSame('Shop card', $cardPayment->getMethod());
             $this->assertSame('Shop konbini', $hiddenPayment->getMethod());
             $this->assertSame([$option], $delivery->getPaymentOptions());
@@ -469,7 +599,7 @@ class ConfigServiceTest extends TestCase
         $this->assertSame([], $this->persisted);
         $this->assertSame([], $this->removed);
         $this->assertSame($payment, $method->getPayment());
-        $this->assertTrue($payment->getVisible());
+        $this->assertTrue($payment->isVisible());
         $this->assertSame('Shop card', $payment->getMethod());
     }
 
@@ -517,6 +647,16 @@ class ConfigServiceTest extends TestCase
             $map[] = [$class, $repository];
         }
         $this->entityManager->method('getRepository')->willReturnMap($map);
+    }
+
+    private function availableMethods(): void
+    {
+        $client = $this->createMock(KomojuClient::class);
+        $client->method('getPaymentMethods')->willReturn([
+            ['type_slug' => 'credit_card'], ['type_slug' => 'konbini'],
+        ]);
+        $client->method('getStatusCode')->willReturn(200);
+        $this->clientFactory->method('create')->with('sk_saved')->willReturn($client);
     }
 
     private function connection(int $ordersPerPayment): \Doctrine\DBAL\Connection

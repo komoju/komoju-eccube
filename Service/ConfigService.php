@@ -12,6 +12,7 @@ use Plugin\Komoju42\Entity\KomojuPay;
 use Plugin\Komoju42\Entity\KomojuConfig;
 use Plugin\Komoju42\Entity\KomojuLog;
 use Plugin\Komoju42\Service\Method\KomojuPayment;
+use Plugin\Komoju42\Exception\PaymentAvailabilityException;
 use Plugin\Komoju42\Service\KomojuClientFactory;
 
 class ConfigService{
@@ -48,7 +49,7 @@ class ConfigService{
         // EC-CUBE owns visibility; remember it before temporarily hiding payments.
         foreach($this->entityManager->getRepository(KomojuPay::class)->findBy([]) as $pay){
             if(($Payment = $pay->getPayment()) && $pay->getVisibilityBeforeDisable() === null){
-                $pay->setVisibilityBeforeDisable($Payment->getVisible());
+                $pay->setVisibilityBeforeDisable($Payment->isVisible());
                 $this->entityManager->persist($pay);
             }
         }
@@ -173,6 +174,153 @@ class ConfigService{
         $count = $komoju_pay_repo->findBy([]);
         return !empty($count);
     }
+
+    public function getAvailablePaymentSetup(): array
+    {
+        return $this->getPaymentSetup($this->getAvailableMethodSlugs());
+    }
+
+    private function getAvailableMethodSlugs(): array
+    {
+        $config = $this->getConfigData();
+        if (empty($config['secret_key'])) {
+            throw new PaymentAvailabilityException('komoju_payment.admin.config.resume.credentials_required');
+        }
+
+        try {
+            $client = $this->client_factory->create($config['secret_key']);
+            $response = $client->getPaymentMethods();
+        } catch (\Exception $e) {
+            throw new PaymentAvailabilityException('komoju_payment.admin.config.resume.check_failed', 0, $e);
+        }
+        if ($client->getStatusCode() !== 200 || !is_array($response)) {
+            throw new PaymentAvailabilityException('komoju_payment.admin.config.resume.check_failed');
+        }
+        $methods = array_key_exists('data', $response) ? $response['data'] : $response;
+        if (!is_array($methods)) {
+            throw new PaymentAvailabilityException('komoju_payment.admin.config.resume.check_failed');
+        }
+        $slugs = [];
+        foreach ($methods as $method) {
+            if (!is_array($method) || !isset($method['type_slug'])
+                || !is_string($method['type_slug']) || $method['type_slug'] === '') {
+                throw new PaymentAvailabilityException('komoju_payment.admin.config.resume.check_failed');
+            }
+            $slugs[$method['type_slug']] = true;
+        }
+
+        return array_keys($slugs);
+    }
+
+    public function getPaymentSetup(?array $availableSlugs = null): array
+    {
+        if ($availableSlugs === []) {
+            return ['methods' => [], 'ready' => false];
+        }
+        $availabilityFilter = '';
+        $params = [KomojuPayment::class];
+        if ($availableSlugs !== null) {
+            $availabilityFilter = ' AND kp.name IN (' . implode(', ', array_fill(0, count($availableSlugs), '?')) . ')';
+            $params = array_merge($params, $availableSlugs);
+        }
+        // EXISTS keeps one row per payment, even with several delivery assignments
+        // or legacy mappings, without loading a collection for every method.
+        $rows = $this->entityManager->getConnection()->fetchAllAssociative(
+            'SELECT p.id, p.payment_method AS name,
+                    CASE WHEN p.visible = true THEN 1 ELSE 0 END AS visible,
+                    CASE WHEN EXISTS (
+                        SELECT 1 FROM dtb_payment_option po
+                        INNER JOIN dtb_delivery d ON d.id = po.delivery_id
+                        WHERE po.payment_id = p.id AND d.visible = true
+                    ) THEN 1 ELSE 0 END AS has_delivery
+             FROM dtb_payment p
+             WHERE p.method_class = ?
+               AND EXISTS (SELECT 1 FROM plg_komoju_payments kp WHERE kp.payment_id = p.id' . $availabilityFilter . ')
+             ORDER BY p.sort_no DESC, p.id ASC',
+            $params
+        );
+
+        $methods = [];
+        $ready = false;
+        foreach ($rows as $row) {
+            $visible = (bool) $row['visible'];
+            $hasDelivery = (bool) $row['has_delivery'];
+            $methods[] = [
+                'id' => (int) $row['id'],
+                'name' => (string) $row['name'],
+                'visible' => $visible,
+                'has_delivery' => $hasDelivery,
+            ];
+            $ready = $ready || ($visible && $hasDelivery);
+        }
+
+        return ['methods' => $methods, 'ready' => $ready];
+    }
+
+    public function resumePaymentMethods(array $paymentIds): array
+    {
+        if (!$paymentIds) {
+            throw new \InvalidArgumentException('Select at least one KOMOJU payment method.');
+        }
+        $selectedIds = [];
+        foreach ($paymentIds as $id) {
+            if (!is_int($id) || $id <= 0) {
+                throw new \InvalidArgumentException('Payment IDs must be positive integers.');
+            }
+            $selectedIds[$id] = true;
+        }
+
+        // Recheck the saved credentials on every submission, before any writes.
+        $availableSlugs = $this->getAvailableMethodSlugs();
+        $available = array_fill_keys($availableSlugs, true);
+        $connection = $this->entityManager->getConnection();
+        $connection->beginTransaction();
+        try {
+            // Fetch the payments with their mappings so validation and mutation
+            // do not issue one query per selected method.
+            $pays = $this->entityManager->createQueryBuilder()
+                ->select('kp', 'p')
+                ->from(KomojuPay::class, 'kp')
+                ->innerJoin('kp.Payment', 'p')
+                ->where('p.id IN (:payment_ids)')
+                ->andWhere('p.method_class = :method_class')
+                ->setParameter('payment_ids', array_keys($selectedIds))
+                ->setParameter('method_class', KomojuPayment::class)
+                ->getQuery()
+                ->getResult();
+
+            $foundIds = [];
+            foreach ($pays as $pay) {
+                if (isset($available[$pay->getName()])) {
+                    $foundIds[$pay->getPayment()->getId()] = true;
+                }
+            }
+            if (count($foundIds) !== count($selectedIds)) {
+                throw new \InvalidArgumentException('The selection contains an unavailable KOMOJU payment method.');
+            }
+
+            foreach ($pays as $pay) {
+                $pay->getPayment()->setVisible(true);
+                // An explicit shop choice supersedes only this method's pending
+                // lifecycle snapshot; otherwise a later enable could hide it.
+                $pay->setVisibilityBeforeDisable(null);
+            }
+            $this->entityManager->flush();
+            $setup = $this->getPaymentSetup($availableSlugs);
+            $connection->commit();
+
+            return $setup;
+        } catch (\Throwable $e) {
+            if ($connection->isTransactionActive()) {
+                $connection->rollBack();
+            }
+            // Discard managed changes after a failed flush/commit rather than
+            // allowing a later flush in this request to reapply them.
+            $this->entityManager->clear();
+            throw $e;
+        }
+    }
+
     public function getConfigData($Order = null){
         $komoju_config_repo = $this->entityManager->getRepository(KomojuConfig::class);
         $config = $komoju_config_repo->getConfigByOrder($Order);
