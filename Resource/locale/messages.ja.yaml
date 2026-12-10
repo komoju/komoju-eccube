@@ -23,7 +23,7 @@ komoju_payment.admin.config.repair.incomplete: '再紐付けが完了してい�
 komoju_payment.admin.config.readiness.warning: KOMOJUプラグインは有効ですが、表示中のKOMOJU支払方法に有効な配送方法が割り当てられていません。受注を再開する前に支払方法を確認してください。
 komoju_payment.admin.config.readiness.action: 支払方法を確認
 komoju_payment.admin.config.resume.title: 支払方法の利用を再開
-komoju_payment.admin.config.resume.hint: 保存済みのAPI認証情報でKOMOJUから利用可能と確認できた、登録済みの支払方法のみ表示します。再開時にも利用可否を再確認します。非表示の支払方法は自動選択されません。明示的に再開する方法以外の表示設定、配送方法との関連付け、名称、手数料、利用条件は変更されません。同期や過去のデータの修復は行いません。
+komoju_payment.admin.config.resume.hint: KOMOJUで現在利用できる支払方法のみ表示しています。選択した支払方法だけが購入画面に表示され、名称・手数料・配送方法などの設定は変わりません。
 komoju_payment.admin.config.resume.button: 選択した支払方法を再開
 komoju_payment.admin.config.resume.already_visible: 表示中
 komoju_payment.admin.config.resume.no_delivery: 有効な配送方法が割り当てられていません。購入画面に表示するには配送方法の設定が必要です。

@@ -23,7 +23,7 @@ komoju_payment.admin.config.repair.incomplete: 'Re-linking is incomplete. Pendin
 komoju_payment.admin.config.readiness.warning: 'KOMOJU is enabled, but no visible KOMOJU payment method is assigned to an enabled delivery method. Review payment methods before accepting orders.'
 komoju_payment.admin.config.readiness.action: Review payment methods
 komoju_payment.admin.config.resume.title: Resume payment methods
-komoju_payment.admin.config.resume.hint: 'Only registered methods currently available in KOMOJU with your saved API credentials are listed. Availability is checked again before resuming. Hidden methods are not preselected. Existing visibility, delivery assignments, names, fees, and limits are preserved except for the methods you explicitly resume. No synchronization or historical repair is performed.'
+komoju_payment.admin.config.resume.hint: 'Only payment methods currently available in KOMOJU are listed. Only the methods you select will appear at checkout; their names, fees, delivery assignments and other settings stay the same.'
 komoju_payment.admin.config.resume.button: Resume selected methods
 komoju_payment.admin.config.resume.already_visible: Already visible
 komoju_payment.admin.config.resume.no_delivery: No enabled delivery method is assigned. A delivery assignment is required before this method can appear at checkout.
