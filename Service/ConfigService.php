@@ -5,7 +5,6 @@ namespace Plugin\Komoju42\Service;
 use Doctrine\ORM\EntityManagerInterface;
 use Eccube\Repository\PaymentRepository;
 use Eccube\Entity\Payment;
-use Eccube\Entity\Delivery;
 use Eccube\Entity\MailTemplate;
 use Eccube\Entity\PaymentOption;
 use Eccube\Common\EccubeConfig;
@@ -30,10 +29,23 @@ class ConfigService{
 
     public function enablePlugin(){
         $this->insertMailTemplate();
-        $this->createPaymentsForKomojuPays();
+        foreach($this->entityManager->getRepository(KomojuPay::class)->findBy([]) as $pay){
+            if($Payment = $pay->getPayment()){
+                $Payment->setVisible($pay->isEnabled());
+                $this->entityManager->persist($Payment);
+            }
+        }
+        $this->entityManager->flush();
     }
 
     public function disablePlugin(){
+        // EC-CUBE owns visibility; remember it before temporarily hiding payments.
+        foreach($this->entityManager->getRepository(KomojuPay::class)->findBy([]) as $pay){
+            if($Payment = $pay->getPayment()){
+                $pay->setEnabled($Payment->getVisible());
+                $this->entityManager->persist($pay);
+            }
+        }
         $paymentRepository = $this->entityManager->getRepository(Payment::class);
         $payments = $paymentRepository->findBy(['method_class' => KomojuPayment::class]);
         foreach($payments as $Payment){
@@ -112,12 +124,15 @@ class ConfigService{
                 $pay->setSortNo($sort_no);
                 $this->entityManager->persist($pay);
             }else{
-                // KomojuPay inherits GeneratedValue(strategy="NONE") from
-                // AbstractMasterEntity — the DB does not auto-assign ids —
-                // so we must compute one. Delegated to PluginManager::nextPayId
-                // so this lives in exactly one place.
+                // AbstractMasterEntity does not generate ids. Flush each new row
+                // before allocating the next id.
+                $maxId = $this->entityManager->createQueryBuilder()
+                    ->select('MAX(p.id)')
+                    ->from(KomojuPay::class, 'p')
+                    ->getQuery()
+                    ->getSingleScalarResult();
                 $pay = new KomojuPay();
-                $pay->setId(\Plugin\Komoju42\PluginManager::nextPayId($this->entityManager));
+                $pay->setId(((int)$maxId) + 1);
                 $pay->setName($slug);
                 $pay->setDispName($disp_name);
                 $pay->setSortNo($sort_no);
@@ -164,10 +179,6 @@ class ConfigService{
 
         foreach($all_komoju_pays as $komoju_pay){
             if($komoju_pay->getPayment()){
-                $Payment = $komoju_pay->getPayment();
-                $Payment->setMethod($komoju_pay->getDispName());
-                $Payment->setVisible($komoju_pay->isEnabled());
-                $this->entityManager->persist($Payment);
                 continue;
             }
 
@@ -177,7 +188,7 @@ class ConfigService{
             $Payment = new Payment();
             $Payment->setCharge(0);
             $Payment->setSortNo($sortNo);
-            $Payment->setVisible($komoju_pay->isEnabled());
+            $Payment->setVisible(false);
             $Payment->setMethod($komoju_pay->getDispName());
             $Payment->setMethodClass(KomojuPayment::class);
             $this->entityManager->persist($Payment);
@@ -186,32 +197,10 @@ class ConfigService{
             $komoju_pay->setPayment($Payment);
             $this->entityManager->persist($komoju_pay);
             $this->entityManager->flush();
-
-            $this->linkPaymentToDeliveries($Payment);
         }
         $this->entityManager->flush();
 
         $this->cleanupOrphanedPayments();
-    }
-
-    protected function linkPaymentToDeliveries(Payment $Payment){
-        $deliveries = $this->entityManager->getRepository(Delivery::class)->findBy(['visible' => true]);
-        foreach($deliveries as $Delivery){
-            $exists = $this->entityManager->getRepository(PaymentOption::class)->findOneBy([
-                'payment_id' => $Payment->getId(),
-                'delivery_id' => $Delivery->getId(),
-            ]);
-            if(!$exists){
-                $option = new PaymentOption();
-                $option->setPayment($Payment);
-                $option->setPaymentId($Payment->getId());
-                $option->setDelivery($Delivery);
-                $option->setDeliveryId($Delivery->getId());
-                $Delivery->addPaymentOption($option);
-                $this->entityManager->persist($option);
-            }
-        }
-        $this->entityManager->flush();
     }
 
     protected function removePaymentOptions(Payment $Payment){

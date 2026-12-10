@@ -10,6 +10,7 @@ use Plugin\Komoju42\Service\Method\KomojuPayment;
 use Plugin\Komoju42\KomojuClient;
 use Eccube\Common\EccubeConfig;
 use Eccube\Entity\Payment;
+use Eccube\Entity\MailTemplate;
 use Eccube\Entity\PaymentOption;
 use PHPUnit\Framework\TestCase;
 use Eccube\Entity\Delivery;
@@ -151,39 +152,42 @@ class ConfigServiceTest extends TestCase
 
     // --- disablePlugin ---
 
-    public function testDisablePluginHidesAllPayments()
+    public function testDisableAndEnableRestoreShopVisibilityWithoutChangingDeliveryChoices()
     {
-        $payment1 = new Payment();
-        $payment1->setVisible(true);
-        $payment2 = new Payment();
-        $payment2->setVisible(true);
+        $visible = (new Payment())->setId(1)->setVisible(true)->setMethod('Shop card name');
+        $hidden = (new Payment())->setId(2)->setVisible(false);
+        $orphan = (new Payment())->setId(3)->setVisible(true);
+        $card = (new KomojuPay())->setName('credit_card')->setEnabled(false)->setPayment($visible);
+        $konbini = (new KomojuPay())->setName('konbini')->setEnabled(true)->setPayment($hidden);
+        $delivery = (new Delivery())->setId(1);
+        $option = (new PaymentOption())->setPayment($visible)->setDelivery($delivery);
+        $delivery->addPaymentOption($option);
+        $this->repositories([
+            KomojuPay::class => ['findBy' => [$card, $konbini]],
+            Payment::class => ['findBy' => [$visible, $hidden, $orphan]],
+            MailTemplate::class => ['findOneBy' => new MailTemplate()],
+        ]);
 
-        $paymentRepo = $this->createMock(StubRepository::class);
-        $paymentRepo->method('findBy')
-            ->with(['method_class' => KomojuPayment::class])
-            ->willReturn([$payment1, $payment2]);
-
-        $this->entityManager->method('getRepository')
-            ->with(Payment::class)
-            ->willReturn($paymentRepo);
-
-        $this->entityManager->expects($this->exactly(2))->method('persist');
-        $this->entityManager->expects($this->once())->method('flush');
-
-        $this->service->disablePlugin();
-
-        $this->assertFalse($payment1->getVisible());
-        $this->assertFalse($payment2->getVisible());
+        for ($cycle = 0; $cycle < 2; $cycle++) {
+            $this->service->disablePlugin();
+            $this->assertFalse($visible->getVisible());
+            $this->assertFalse($hidden->getVisible());
+            $this->assertFalse($orphan->getVisible());
+            $this->service->enablePlugin();
+            $this->assertTrue($visible->getVisible());
+            $this->assertFalse($hidden->getVisible());
+            $this->assertFalse($orphan->getVisible());
+            $this->assertSame('Shop card name', $visible->getMethod());
+            $this->assertSame([$option], $delivery->getPaymentOptions());
+        }
     }
 
     public function testDisablePluginNoPayments()
     {
-        $paymentRepo = $this->createMock(StubRepository::class);
-        $paymentRepo->method('findBy')->willReturn([]);
-
-        $this->entityManager->method('getRepository')
-            ->with(Payment::class)
-            ->willReturn($paymentRepo);
+        $this->repositories([
+            KomojuPay::class => ['findBy' => []],
+            Payment::class => ['findBy' => []],
+        ]);
 
         $this->entityManager->expects($this->never())->method('persist');
 
@@ -256,25 +260,94 @@ class ConfigServiceTest extends TestCase
         $this->assertFalse($droppedPayment->getVisible(), 'a dropped method that has orders is hidden, not deleted');
     }
 
-    public function testCreatesAPaymentForEachNewMethodOnVisibleDeliveriesAndSyncsLinkedOnes()
+    public function testNewPaymentsAreHiddenAndExistingShopSettingsArePreserved()
     {
-        $linkedPayment = (new Payment())->setId(3)->setMethod('旧名')->setVisible(true);
-        $linked = (new KomojuPay())->setName('konbini')->setDispName('コンビニ')->setEnabled(false)->setPayment($linkedPayment);
+        $hidden = (new Payment())->setId(3)->setMethod('Shop name')->setVisible(false)
+            ->setCharge(250)->setRuleMin(1000)->setRuleMax(50000)->setSortNo(7);
+        $linked = (new KomojuPay())->setName('konbini')->setDispName('コンビニ')->setEnabled(true)->setPayment($hidden);
+        $visible = (new Payment())->setId(4)->setVisible(true);
+        $card = (new KomojuPay())->setName('credit_card')->setEnabled(false)->setPayment($visible);
         $new = (new KomojuPay())->setName('paypay')->setDispName('PayPay')->setEnabled(true);
-        $delivery = (new Delivery())->setId(1);
+        $delivery = (new Delivery())->setId(1)->setVisible(true);
+        $option = (new PaymentOption())->setPayment($visible)->setDelivery($delivery);
+        $delivery->addPaymentOption($option);
         $this->repositories([
-            KomojuPay::class => ['findBy' => [$linked, $new]],
-            Payment::class => ['findOneBy' => (new Payment())->setSortNo(4)],
-            Delivery::class => ['findBy' => fn ($criteria) => $criteria === ['visible' => true] ? [$delivery] : []],
-            PaymentOption::class => ['findOneBy' => null],
+            KomojuPay::class => ['findBy' => [$linked, $card, $new]],
+            Payment::class => ['findOneBy' => $hidden],
+            Delivery::class => ['findBy' => [$delivery]],
         ]);
 
         $this->service(['cleanupOrphanedPayments'])->createPaymentsForKomojuPays();
 
         $created = $new->getPayment();
-        $this->assertSame([KomojuPayment::class, 'PayPay', true, 5], [$created->getMethodClass(), $created->getMethod(), $created->getVisible(), $created->getSortNo()]);
-        $this->assertSame([$created], array_map(fn ($option) => $option->getPayment(), $delivery->getPaymentOptions()));
-        $this->assertSame(['コンビニ', false], [$linkedPayment->getMethod(), $linkedPayment->getVisible()]);
+        $this->assertSame([KomojuPayment::class, 'PayPay', false, 8], [$created->getMethodClass(), $created->getMethod(), $created->getVisible(), $created->getSortNo()]);
+        $this->assertSame([$option], $delivery->getPaymentOptions());
+        $this->assertSame(['Shop name', false, 250, 1000, 50000, 7], [$hidden->getMethod(), $hidden->getVisible(), $hidden->getCharge(), $hidden->getRuleMin(), $hidden->getRuleMax(), $hidden->getSortNo()]);
+        $this->assertTrue($visible->getVisible());
+    }
+
+    public function testSyncPreservesShopChoicesAndAddsOnlyHiddenUnassignedMethods()
+    {
+        $cardPayment = (new Payment())->setId(10)->setMethod('Shop card')->setVisible(true)->setSortNo(8);
+        $hiddenPayment = (new Payment())->setId(11)->setMethod('Shop konbini')->setVisible(false);
+        $methods = [
+            (new KomojuPay())->setId(1)->setName('credit_card')->setEnabled(false)->setPayment($cardPayment),
+            (new KomojuPay())->setId(2)->setName('konbini')->setEnabled(true)->setPayment($hiddenPayment),
+        ];
+        $delivery = (new Delivery())->setId(1)->setVisible(true);
+        $option = (new PaymentOption())->setPayment($cardPayment)->setDelivery($delivery);
+        $delivery->addPaymentOption($option);
+        $client = $this->createMock(KomojuClient::class);
+        $client->method('getStatusCode')->willReturn(200);
+        $client->method('getPaymentMethods')->willReturn(['data' => [
+            ['type_slug' => 'credit_card', 'name_ja' => 'カード', 'name_en' => 'Card'],
+            ['type_slug' => 'konbini', 'name_ja' => 'コンビニ', 'name_en' => 'Konbini'],
+            ['type_slug' => 'paypay', 'name_ja' => 'PayPay', 'name_en' => 'PayPay'],
+            ['type_slug' => 'merpay', 'name_ja' => 'メルペイ', 'name_en' => 'Merpay'],
+        ]]);
+        $this->clientFactory->method('create')->willReturn($client);
+        $this->repositories([
+            KomojuPay::class => ['findBy' => function () use (&$methods) { return $methods; }],
+            Payment::class => ['findOneBy' => $cardPayment],
+            Delivery::class => ['findBy' => [$delivery]],
+        ]);
+        $this->entityManager->method('createQueryBuilder')->willReturnCallback(function () use (&$methods) {
+            return new QueryRecorder(['getSingleScalarResult' => count($methods)]);
+        });
+        $this->entityManager->method('persist')->willReturnCallback(function ($entity) use (&$methods) {
+            if ($entity instanceof KomojuPay && !in_array($entity, $methods, true)) {
+                $methods[] = $entity;
+            }
+        });
+
+        for ($attempt = 0; $attempt < 2; $attempt++) {
+            $this->assertTrue($this->service(['cleanupOrphanedPayments'])->syncPaymentMethods('sk'));
+            $this->assertSame([1, 2, 3, 4], array_map(fn ($pay) => $pay->getId(), $methods));
+            $this->assertSame([true, false, false, false], array_map(fn ($pay) => $pay->getPayment()->getVisible(), $methods));
+            $this->assertSame('Shop card', $cardPayment->getMethod());
+            $this->assertSame('Shop konbini', $hiddenPayment->getMethod());
+            $this->assertSame([$option], $delivery->getPaymentOptions());
+        }
+    }
+
+    public function testFailedSyncLeavesExistingPaymentSelectionUntouched()
+    {
+        $payment = (new Payment())->setId(1)->setVisible(true)->setMethod('Shop card');
+        $method = (new KomojuPay())->setId(1)->setName('credit_card')->setPayment($payment);
+        $this->repositories([KomojuPay::class => ['findBy' => [$method]]]);
+        $client = $this->createMock(KomojuClient::class);
+        $client->method('getStatusCode')->willReturn(500);
+        $client->method('getPaymentMethods')->willReturn(null);
+        $this->clientFactory->method('create')->willReturn($client);
+        $this->recordWrites();
+
+        $this->assertFalse($this->service->syncPaymentMethods('sk'));
+
+        $this->assertSame([], $this->persisted);
+        $this->assertSame([], $this->removed);
+        $this->assertSame($payment, $method->getPayment());
+        $this->assertTrue($payment->getVisible());
+        $this->assertSame('Shop card', $payment->getMethod());
     }
 
     public function testOrphanedDuplicateHandsItsOrdersToTheActivePaymentAndStraysAreRetired()

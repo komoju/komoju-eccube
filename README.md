@@ -9,7 +9,7 @@ Customers are redirected to KOMOJU's hosted payment page at checkout. Card data 
 
 ## Supported Payment Methods
 
-Payment methods enabled in your KOMOJU account are automatically synced to EC-CUBE:
+Payment methods available to your KOMOJU account can be synchronized from the plugin settings:
 
 - Credit cards (Visa, Mastercard, JCB, AMEX, Diners, Discover)
 - Konbini (convenience store payments)
@@ -39,7 +39,13 @@ Payment methods enabled in your KOMOJU account are automatically synced to EC-CU
 4. Go to **KOMOJU Payment > Settings** and enter your API keys from the [KOMOJU dashboard](https://app.komoju.com).
 5. Click **Connect to KOMOJU** to sync available payment methods.
 6. Register the displayed webhook endpoint URL and secret in your KOMOJU dashboard's webhook settings.
-7. Under **Shop Settings > Delivery Method**, associate KOMOJU payment with your delivery methods.
+7. Newly synchronized methods are hidden and are not assigned to delivery methods. Under **Shop Settings > Payment Method**, enable only the methods you want to offer, then associate them under **Shop Settings > Delivery Method**.
+
+## Updating
+
+Updates do not add payment methods or change existing payment settings and delivery associations. To refresh the methods available to your account, use **Update payment methods** in KOMOJU settings. Synchronization preserves existing shop settings, adds new methods as hidden and unassigned, and removes methods no longer returned by KOMOJU.
+
+Disabling and re-enabling this version preserves payment visibility. Older versions hid payments on disable without recording their previous visibility; if an older version has already been disabled, verify payment settings and delivery associations before reopening checkout. Use maintenance mode when upgrading from an older version, and do not uninstall/reinstall as an update shortcut.
 
 ## Webhook Events
 
