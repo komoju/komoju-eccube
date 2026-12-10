@@ -10,7 +10,7 @@ komoju_payment.admin.config.section.webhook: Webhook Configuration
 komoju_payment.admin.config.section.advanced: Logging & Advanced
 komoju_payment.admin.config.section.maintenance: Maintenance
 komoju_payment.admin.config.repair.label: Repair historical payment data
-komoju_payment.admin.config.repair.hint: "Only after an uninstall/reinstall: restore backed-up KOMOJU data and re-link historical orders. This does not resume checkout methods and is not needed for a normal upgrade. Use Resume payment methods above to restore payment visibility."
+komoju_payment.admin.config.repair.hint: "Only after an uninstall/reinstall: restore backed-up KOMOJU data and re-link historical orders. This does not change payment visibility and is not needed for a normal upgrade."
 komoju_payment.admin.config.repair.detected: "Historical KOMOJU payment data from a previous install was detected. Recovery is separate from resuming checkout methods."
 komoju_payment.admin.config.repair.banner_action: Review historical recovery
 komoju_payment.admin.config.repair.button: Repair historical payment data
