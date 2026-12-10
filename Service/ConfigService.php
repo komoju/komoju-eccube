@@ -30,10 +30,16 @@ class ConfigService{
     public function enablePlugin(){
         $this->insertMailTemplate();
         foreach($this->entityManager->getRepository(KomojuPay::class)->findBy([]) as $pay){
+            $visible = $pay->getVisibilityBeforeDisable();
+            if($visible === null){
+                continue;
+            }
             if($Payment = $pay->getPayment()){
-                $Payment->setVisible($pay->isEnabled());
+                $Payment->setVisible($visible);
                 $this->entityManager->persist($Payment);
             }
+            $pay->setVisibilityBeforeDisable(null);
+            $this->entityManager->persist($pay);
         }
         $this->entityManager->flush();
     }
@@ -41,8 +47,8 @@ class ConfigService{
     public function disablePlugin(){
         // EC-CUBE owns visibility; remember it before temporarily hiding payments.
         foreach($this->entityManager->getRepository(KomojuPay::class)->findBy([]) as $pay){
-            if($Payment = $pay->getPayment()){
-                $pay->setEnabled($Payment->getVisible());
+            if(($Payment = $pay->getPayment()) && $pay->getVisibilityBeforeDisable() === null){
+                $pay->setVisibilityBeforeDisable($Payment->getVisible());
                 $this->entityManager->persist($pay);
             }
         }

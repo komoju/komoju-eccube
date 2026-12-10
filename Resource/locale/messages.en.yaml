@@ -19,6 +19,7 @@ komoju_payment.admin.config.repair.in_progress: Re-linking...
 komoju_payment.admin.config.repair.done: 'Re-linking completed. Please refresh the page to see the updated data.'
 komoju_payment.admin.config.repair.failed: Re-linking failed.
 komoju_payment.admin.config.repair.success: 'Re-linking completed. Re-linked %orders_relinked% order(s), restored %orders_restored% KOMOJU order record(s), removed %orphans_deleted% unused payment method(s). Please refresh the page to see the updated data.'
+komoju_payment.admin.config.repair.incomplete: 'Re-linking is incomplete. Pending methods: %pending_methods%. Backups have been retained. Refresh this page to use the restored credentials, sync payment methods, then retry re-linking. If a method is no longer available, contact KOMOJU support.'
 komoju_payment.admin.config.label:secret_key: Secret Key
 komoju_payment.admin.config.label:publishable_key: Publishable Key
 komoju_payment.admin.config.label:merchant_uuid: Merchant UUID

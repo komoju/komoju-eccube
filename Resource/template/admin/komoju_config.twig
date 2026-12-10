@@ -387,7 +387,7 @@
                 dataType: "json",
                 headers: { "X-CSRF-Token": $("input[name='Komoju_config[_token]']").val() },
                 success: function(data){
-                    status.text(data.message || "{{ 'komoju_payment.admin.config.repair.done'|trans }}").css("color", "green");
+                    status.text(data.message || "{{ 'komoju_payment.admin.config.repair.done'|trans }}").css("color", data.complete ? "green" : "#856404");
                     btn.prop("disabled", false);
                     btn.find("i").removeClass("fa-spin");
                 },

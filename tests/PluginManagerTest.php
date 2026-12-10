@@ -26,6 +26,8 @@ class PluginManagerTest extends TestCase
     private $payments = [];
     private $options = [];
     private $deliveries = [];
+    private $config;
+    private $templates = [];
 
     protected function setUp(): void
     {
@@ -36,7 +38,7 @@ class PluginManagerTest extends TestCase
         $schema->method('tablesExist')->willReturn(true);
         $connection->method('createSchemaManager')->willReturn($schema);
         $em->method('getConnection')->willReturn($connection);
-        $em->method('find')->willReturn(new KomojuConfig());
+        $em->method('find')->willReturnCallback(function () { return $this->config; });
         $em->method('createQueryBuilder')->willReturnCallback(function () {
             return new QueryRecorder([
                 'getSingleScalarResult' => count($this->methods),
@@ -52,6 +54,10 @@ class PluginManagerTest extends TestCase
                 $this->payments[] = $entity;
             } elseif ($entity instanceof PaymentOption && !in_array($entity, $this->options, true)) {
                 $this->options[] = $entity;
+            } elseif ($entity instanceof KomojuConfig) {
+                $this->config = $entity;
+            } elseif ($entity instanceof MailTemplate && !in_array($entity, $this->templates, true)) {
+                $this->templates[] = $entity;
             }
         });
         $em->method('getRepository')->willReturnCallback(function ($class) {
@@ -67,7 +73,11 @@ class PluginManagerTest extends TestCase
             });
             $repo->method('findOneBy')->willReturnCallback(function ($criteria) use ($class) {
                 if ($class === MailTemplate::class) {
-                    return new MailTemplate();
+                    foreach ($this->templates as $template) {
+                        if ($template->getName() === $criteria['name']) {
+                            return $template;
+                        }
+                    }
                 }
                 if ($class === KomojuPay::class) {
                     foreach ($this->methods as $pay) {
@@ -131,6 +141,7 @@ class PluginManagerTest extends TestCase
 
         for ($attempt = 0; $attempt < 2; $attempt++) {
             $this->manager->disable([], $this->container);
+            $this->manager->disable([], $this->container);
             $this->manager->update(['code' => 'Komoju42'], $this->container);
             $this->assertSame([false, false, false], array_map(fn ($pay) => $pay->getVisible(), $this->payments));
             $this->manager->enable([], $this->container);
@@ -141,9 +152,27 @@ class PluginManagerTest extends TestCase
 
     public function testFreshEnableAndUpdateDoNotOfferUnverifiedPaymentMethods(): void
     {
+        $this->assertNull($this->config);
+        $this->assertSame([], $this->templates);
         $this->manager->enable([], $this->container);
-        $this->manager->update(['code' => 'Komoju42'], $this->container);
+        $config = $this->config;
+        $this->assertSame('', $config->getSecretKey());
+        $this->assertSame('', $config->getPublishableKey());
+        $this->assertSame('', $config->getMerchantUuid());
+        $this->assertMatchesRegularExpression('/^[a-f0-9]{64}$/', $config->getWebhookSecret());
+        $this->assertSame(KomojuConfig::DEFAULT_ORDER_NUMBER_FORMAT, $config->getOrderNumberFormat());
+        $this->assertCount(1, $this->templates);
+        $this->assertSame('KOMOJU Refund Notification', $this->templates[0]->getName());
+        $this->assertSame('Komoju42/Resource/template/mail/refund_redirect.twig', $this->templates[0]->getFileName());
+        $secret = $config->getWebhookSecret();
+        $templates = $this->templates;
 
+        $this->manager->update(['code' => 'Komoju42'], $this->container);
+        $this->manager->enable([], $this->container);
+
+        $this->assertSame($config, $this->config);
+        $this->assertSame($secret, $config->getWebhookSecret());
+        $this->assertSame($templates, $this->templates);
         $this->assertSame([], $this->methods);
         $this->assertSame([], $this->payments);
         $this->assertSame([], $this->options);
@@ -161,6 +190,56 @@ class PluginManagerTest extends TestCase
         $this->assertNull($method->getPayment());
         $this->assertSame([], $this->payments);
         $this->assertSame([], $this->options);
+    }
+
+    public function testRepeatedEnableKeepsChangesMadeAfterRestoration(): void
+    {
+        $card = $this->addMethod('credit_card', true, false);
+        $konbini = $this->addMethod('konbini', false, true);
+        $this->manager->disable([], $this->container);
+        $this->manager->enable([], $this->container);
+
+        // The administrator changes the selection after the snapshot was used.
+        $card->setVisible(false);
+        $konbini->setVisible(true);
+        $before = $this->snapshot();
+        $this->manager->enable([], $this->container);
+
+        $this->assertSame($before, $this->snapshot());
+    }
+
+    public function testLegacyDisableUpgradeEnableDoesNotTrustOldEnabledFlags(): void
+    {
+        $this->addMethod('credit_card', true, false);
+        $this->addMethod('paypay', true, true);
+        $this->addMethod('konbini', false, true);
+        // The old disable hook hides all payments without a visibility snapshot.
+        foreach ($this->payments as $payment) {
+            $payment->setVisible(false);
+        }
+        $before = $this->snapshot();
+
+        $this->manager->update(['code' => 'Komoju42'], $this->container);
+        $this->manager->enable([], $this->container);
+        $this->assertSame($before, $this->snapshot());
+
+        // A merchant can explicitly restore only their intended methods.
+        $this->payments[0]->setVisible(true);
+        $this->payments[1]->setVisible(true);
+        $before = $this->snapshot();
+        $this->manager->enable([], $this->container);
+        $this->assertSame($before, $this->snapshot());
+    }
+
+    public function testEnableWithoutSnapshotKeepsCurrentShopVisibility(): void
+    {
+        $this->addMethod('credit_card', true, false);
+        $this->addMethod('konbini', false, true);
+        $before = $this->snapshot();
+
+        $this->manager->enable([], $this->container);
+
+        $this->assertSame($before, $this->snapshot());
     }
 
     private function addMethod(string $slug, bool $visible, bool $enabled): Payment

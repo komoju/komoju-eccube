@@ -169,16 +169,32 @@ class ConfigServiceTest extends TestCase
         ]);
 
         for ($cycle = 0; $cycle < 2; $cycle++) {
-            $this->service->disablePlugin();
-            $this->assertFalse($visible->getVisible());
-            $this->assertFalse($hidden->getVisible());
-            $this->assertFalse($orphan->getVisible());
+            for ($attempt = 0; $attempt < 2; $attempt++) {
+                $this->service->disablePlugin();
+                $this->assertFalse($visible->getVisible());
+                $this->assertFalse($hidden->getVisible());
+                $this->assertFalse($orphan->getVisible());
+                $this->assertTrue($card->getVisibilityBeforeDisable());
+                $this->assertFalse($konbini->getVisibilityBeforeDisable());
+                $this->assertFalse($card->isEnabled());
+                $this->assertTrue($konbini->isEnabled());
+            }
             $this->service->enablePlugin();
             $this->assertTrue($visible->getVisible());
             $this->assertFalse($hidden->getVisible());
             $this->assertFalse($orphan->getVisible());
+            $this->assertNull($card->getVisibilityBeforeDisable());
+            $this->assertNull($konbini->getVisibilityBeforeDisable());
             $this->assertSame('Shop card name', $visible->getMethod());
             $this->assertSame([$option], $delivery->getPaymentOptions());
+        }
+
+        $visible->setVisible(false);
+        $hidden->setVisible(true);
+        for ($attempt = 0; $attempt < 2; $attempt++) {
+            $this->service->enablePlugin();
+            $this->assertFalse($visible->getVisible());
+            $this->assertTrue($hidden->getVisible());
         }
     }
 
@@ -192,6 +208,113 @@ class ConfigServiceTest extends TestCase
         $this->entityManager->expects($this->never())->method('persist');
 
         $this->service->disablePlugin();
+    }
+
+    public function testEnableWithoutSnapshotIgnoresStaleLegacyEnabled()
+    {
+        $methods = [];
+        foreach ([false, true] as $enabled) {
+            foreach ([false, true] as $visible) {
+                $payment = (new Payment())->setVisible($visible);
+                $methods[] = (new KomojuPay())->setEnabled($enabled)->setPayment($payment);
+            }
+        }
+        $this->repositories([
+            KomojuPay::class => ['findBy' => $methods],
+            MailTemplate::class => ['findOneBy' => new MailTemplate()],
+        ]);
+
+        $this->service->enablePlugin();
+
+        $this->assertSame([false, true, false, true], array_map(fn ($pay) => $pay->getPayment()->getVisible(), $methods));
+    }
+
+    public function testEnableWithoutPaymentsStillInitializesMailTemplate()
+    {
+        $this->repositories([
+            KomojuPay::class => ['findBy' => []],
+            MailTemplate::class => ['findOneBy' => null],
+        ]);
+        $this->recordWrites();
+
+        $this->service->enablePlugin();
+
+        $template = $this->persisted[0];
+        $this->assertInstanceOf(MailTemplate::class, $template);
+        $this->assertSame(ConfigService::MAIL_TEMPLATE_REFUND_REDIRECT, $template->getName());
+        $this->assertSame('Komoju42/Resource/template/mail/refund_redirect.twig', $template->getFileName());
+    }
+
+    public function testMissingLinksDoNotPreventHidingOrphanedPayments()
+    {
+        $unlinked = new KomojuPay();
+        $missing = (new KomojuPay())->setPaymentId(99)->setVisibilityBeforeDisable(true);
+        $orphan = (new Payment())->setId(3)->setVisible(true);
+        $this->repositories([
+            KomojuPay::class => ['findBy' => [$unlinked, $missing]],
+            Payment::class => ['findBy' => [$orphan]],
+            MailTemplate::class => ['findOneBy' => new MailTemplate()],
+        ]);
+
+        $this->service->disablePlugin();
+        $this->assertFalse($orphan->getVisible());
+        $this->assertNull($unlinked->getVisibilityBeforeDisable());
+        $this->assertTrue($missing->getVisibilityBeforeDisable());
+
+        $this->service->enablePlugin();
+        $this->assertFalse($orphan->getVisible());
+        $this->assertNull($missing->getVisibilityBeforeDisable());
+    }
+
+    /** @dataProvider mappingChanges */
+    public function testChangingMappingDiscardsPendingVisibility(bool $byId, bool $clear)
+    {
+        $original = (new Payment())->setId(1)->setVisible(true);
+        $replacement = (new Payment())->setId(2)->setVisible(false);
+        $method = (new KomojuPay())->setPayment($original);
+        $this->repositories([
+            KomojuPay::class => ['findBy' => [$method]],
+            Payment::class => ['findBy' => [$original, $replacement]],
+            MailTemplate::class => ['findOneBy' => new MailTemplate()],
+        ]);
+        $this->service->disablePlugin();
+
+        if ($byId) {
+            $method->setPaymentId($clear ? null : $replacement->getId());
+        } else {
+            $method->setPayment($clear ? null : $replacement);
+        }
+        $this->assertNull($method->getVisibilityBeforeDisable());
+        $method->setPayment($replacement);
+        $this->service->enablePlugin();
+
+        $this->assertFalse($replacement->getVisible());
+    }
+
+    public function mappingChanges(): array
+    {
+        return [
+            'unlink' => [false, true],
+            'replace' => [false, false],
+            'clear id' => [true, true],
+            'replace id' => [true, false],
+        ];
+    }
+
+    public function testKeepingSameMappingPreservesPendingVisibility()
+    {
+        $payment = (new Payment())->setId(1)->setVisible(true);
+        $method = (new KomojuPay())->setPayment($payment);
+        $this->repositories([
+            KomojuPay::class => ['findBy' => [$method]],
+            Payment::class => ['findBy' => [$payment]],
+            MailTemplate::class => ['findOneBy' => new MailTemplate()],
+        ]);
+        $this->service->disablePlugin();
+        $method->setPaymentId(1)->setPayment($payment);
+        $this->service->enablePlugin();
+
+        $this->assertTrue($payment->getVisible());
     }
 
     public function testRetireReferencedPaymentHidesInsteadOfDeleting()

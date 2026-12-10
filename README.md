@@ -45,7 +45,9 @@ Payment methods available to your KOMOJU account can be synchronized from the pl
 
 Updates do not add payment methods or change existing payment settings and delivery associations. To refresh the methods available to your account, use **Update payment methods** in KOMOJU settings. Synchronization preserves existing shop settings, adds new methods as hidden and unassigned, and removes methods no longer returned by KOMOJU.
 
-Disabling and re-enabling this version preserves payment visibility. Older versions hid payments on disable without recording their previous visibility; if an older version has already been disabled, verify payment settings and delivery associations before reopening checkout. Use maintenance mode when upgrading from an older version, and do not uninstall/reinstall as an update shortcut.
+Disabling and re-enabling this version preserves payment visibility, including repeated lifecycle commands. Older versions hid payments on disable without recording their previous visibility. If an older version has already been disabled, those payments remain hidden: explicitly enable the intended methods and verify delivery associations before reopening checkout. Use maintenance mode when upgrading from an older version, and do not uninstall/reinstall as an update shortcut.
+
+After a reinstall, **Repair payment methods** retains its backups while historical orders still need payment mappings. If repair is incomplete, refresh the settings page, synchronize available methods, and retry repair. If a required method is no longer available, contact support; the remaining backup is kept for recovery.
 
 ## Webhook Events
 

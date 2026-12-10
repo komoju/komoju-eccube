@@ -19,6 +19,7 @@ komoju_payment.admin.config.repair.in_progress: 再紐付け中...
 komoju_payment.admin.config.repair.done: '再紐付けが完了しました。最新の情報を表示するにはページを再読み込みしてください。'
 komoju_payment.admin.config.repair.failed: 再紐付けに失敗しました。
 komoju_payment.admin.config.repair.success: '再紐付けが完了しました。注文 %orders_relinked% 件を再紐付け、%orders_restored% 件のKOMOJU注文データを復元、%orphans_deleted% 件の不要な支払方法を削除しました。最新の情報を表示するにはページを再読み込みしてください。'
+komoju_payment.admin.config.repair.incomplete: '再紐付けが完了していません。未対応の決済方法：%pending_methods%。バックアップは保持されています。復元された認証情報を使うためにページを再読み込みし、決済方法を更新してから再紐付けを再実行してください。利用できなくなった決済方法については、KOMOJUサポートにお問い合わせください。'
 komoju_payment.admin.config.label:secret_key: 非公開鍵
 komoju_payment.admin.config.label:publishable_key: 公開用鍵
 komoju_payment.admin.config.label:merchant_uuid: クライアント UUID

@@ -99,23 +99,26 @@ class ConfigController extends AbstractController
     public function repair(Request $request){
         $token = $request->headers->get('X-CSRF-Token');
         if (!$this->isCsrfTokenValid('Komoju_config', $token)) {
-            return new JsonResponse(['success' => false, 'message' => 'Invalid CSRF token.'], 403);
+            return new JsonResponse(['success' => false, 'complete' => false, 'message' => 'Invalid CSRF token.'], 403);
         }
 
         try {
             $summary = $this->repair_service->repair();
         } catch (\Exception $e) {
             log_error('KOMOJU: repair failed: ' . $e->getMessage());
-            return new JsonResponse(['success' => false, 'message' => $e->getMessage()], 500);
+            return new JsonResponse(['success' => false, 'complete' => false, 'message' => $e->getMessage()], 500);
         }
 
+        $complete = empty($summary['pending_methods']);
         return new JsonResponse([
             'success' => true,
+            'complete' => $complete,
             'summary' => $summary,
-            'message' => trans('komoju_payment.admin.config.repair.success', [
+            'message' => trans('komoju_payment.admin.config.repair.' . ($complete ? 'success' : 'incomplete'), [
                 '%orders_relinked%' => $summary['orders_relinked'],
                 '%orders_restored%' => $summary['orders_restored'],
                 '%orphans_deleted%' => $summary['orphans_deleted'],
+                '%pending_methods%' => implode(', ', $summary['pending_methods']),
             ]),
         ]);
     }
