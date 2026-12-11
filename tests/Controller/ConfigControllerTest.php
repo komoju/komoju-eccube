@@ -16,6 +16,7 @@ class ConfigControllerTest extends TestCase
     private $repairService;
     private $configService;
     private $entityManager;
+    private $flashes = [];
 
     protected function setUp(): void
     {
@@ -30,9 +31,14 @@ class ConfigControllerTest extends TestCase
                 $this->configService,
                 $this->repairService,
             ])
-            ->onlyMethods(['isCsrfTokenValid'])
+            ->onlyMethods(['isCsrfTokenValid', 'addSuccess', 'addWarning'])
             ->addMethods(['createForm', 'render'])
             ->getMock();
+        foreach (['addSuccess' => 'success', 'addWarning' => 'warning'] as $method => $type) {
+            $this->controller->method($method)->willReturnCallback(function ($message, $namespace) use ($type) {
+                $this->flashes[] = [$type, $message, $namespace];
+            });
+        }
     }
 
     /** @dataProvider availabilityErrors */
@@ -94,6 +100,7 @@ class ConfigControllerTest extends TestCase
 
         $this->assertSame(503, $response->getStatusCode());
         $this->assertSame(['success' => false, 'message' => $message], $response->getData());
+        $this->assertSame([], $this->flashes, 'Failed resumption must not report success after reload.');
     }
 
     public function availabilityErrors(): array
@@ -177,7 +184,7 @@ class ConfigControllerTest extends TestCase
     }
 
     /** @dataProvider resumeResults */
-    public function testResumeReportsSelectedMethodsWithoutActiveDelivery(array $setup, array $missingDelivery)
+    public function testResumeReportsResultAsAdminAlertsForTheReloadedPage(array $setup, array $expectedFlashes)
     {
         $this->controller->expects($this->once())->method('isCsrfTokenValid')
             ->with('Komoju_config', 'valid-token')->willReturn(true);
@@ -191,12 +198,8 @@ class ConfigControllerTest extends TestCase
         ));
 
         $this->assertSame(200, $response->getStatusCode());
-        $this->assertSame([
-            'success' => true,
-            'setup' => $setup,
-            'missing_delivery' => $missingDelivery,
-            'message' => 'komoju_payment.admin.config.resume.success',
-        ], $response->getData());
+        $this->assertSame(['success' => true, 'message' => 'komoju_payment.admin.config.resume.success'], $response->getData());
+        $this->assertSame($expectedFlashes, $this->flashes);
     }
 
     public function resumeResults(): array
@@ -211,11 +214,14 @@ class ConfigControllerTest extends TestCase
         $partial = ['methods' => $methods, 'ready' => true];
         $methods[0]['has_delivery'] = false;
 
+        $success = ['success', 'komoju_payment.admin.config.resume.success', 'admin'];
+        $missing = 'komoju_payment.admin.config.resume.missing_delivery ';
+
         return [
-            'all selected methods available' => [$complete, []],
-            'one selected method lacks active delivery' => [$partial, ['PayPay']],
+            'all selected methods available' => [$complete, [$success]],
+            'one selected method lacks active delivery' => [$partial, [$success, ['warning', $missing . 'PayPay', 'admin']]],
             'no selected methods available at checkout' => [
-                ['methods' => $methods, 'ready' => false], ['Credit card', 'PayPay'],
+                ['methods' => $methods, 'ready' => false], [$success, ['warning', $missing . 'Credit card, PayPay', 'admin']],
             ],
         ];
     }
@@ -254,6 +260,7 @@ class ConfigControllerTest extends TestCase
             'success' => false,
             'message' => 'komoju_payment.admin.config.resume.invalid_selection',
         ], $response->getData());
+        $this->assertSame([], $this->flashes);
     }
 
     public function invalidResumeBodies(): array
@@ -298,6 +305,7 @@ class ConfigControllerTest extends TestCase
             'success' => false,
             'message' => 'komoju_payment.admin.config.resume.invalid_selection',
         ], $response->getData());
+        $this->assertSame([], $this->flashes);
     }
 
     /** @dataProvider resumeFailures */
@@ -317,6 +325,7 @@ class ConfigControllerTest extends TestCase
             'success' => false,
             'message' => 'komoju_payment.admin.config.resume.failed',
         ], $response->getData());
+        $this->assertSame([], $this->flashes);
     }
 
     public function resumeFailures(): array

@@ -139,12 +139,15 @@ class ConfigController extends AbstractController
             }
         }
 
-        return new JsonResponse([
-            'success' => true,
-            'setup' => $setup,
-            'missing_delivery' => $missingDelivery,
-            'message' => trans('komoju_payment.admin.config.resume.success', ['%count%' => count($selectedIds)]),
-        ]);
+        // The page reloads after success, so report through EC-CUBE's admin alerts:
+        // the resume section is usually gone once checkout has a usable method.
+        $message = trans('komoju_payment.admin.config.resume.success', ['%count%' => count($selectedIds)]);
+        $this->addSuccess($message, 'admin');
+        if ($missingDelivery) {
+            $this->addWarning(trans('komoju_payment.admin.config.resume.missing_delivery') . ' ' . implode(', ', $missingDelivery), 'admin');
+        }
+
+        return new JsonResponse(['success' => true, 'message' => $message]);
     }
 
     /**

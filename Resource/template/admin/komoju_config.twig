@@ -96,7 +96,7 @@
                                     <input type="checkbox" class="form-check-input komoju-resume-choice" id="komoju-resume-{{ method.id }}" value="{{ method.id }}" data-visible="{{ method.visible ? 'true' : 'false' }}"{% if method.visible %} checked disabled{% endif %}>
                                     <label class="form-check-label" for="komoju-resume-{{ method.id }}">
                                         {{ method.name }}
-                                        <span class="komoju-resume-visible text-muted"{% if not method.visible %} style="display:none;"{% endif %}> — {{ 'komoju_payment.admin.config.resume.already_visible'|trans }}</span>
+                                        {% if method.visible %}<span class="text-muted"> — {{ 'komoju_payment.admin.config.resume.already_visible'|trans }}</span>{% endif %}
                                     </label>
                                     {% if not method.has_delivery %}
                                         <div class="text-warning">{{ 'komoju_payment.admin.config.resume.no_delivery'|trans }}</div>
@@ -110,7 +110,6 @@
                             {% endif %}
                             {% endif %}
                             <div id="resume-status" class="alert mt-3" role="status" aria-live="polite" style="display:none;"></div>
-                            <p id="resume-missing-delivery" class="text-warning mt-2" style="display:none;"></p>
                             <p class="text-muted mt-3 mb-0">
                                 {{ 'komoju_payment.admin.config.resume.settings_hint'|trans }}
                                 <a href="{{ url('admin_setting_shop_payment') }}">{{ 'komoju_payment.admin.config.payment_settings_link'|trans }}</a> ·
@@ -380,7 +379,6 @@
             choices.prop('disabled', true);
             status.removeClass('alert-success alert-warning alert-danger').addClass('alert-info')
                 .text("{{ 'komoju_payment.admin.config.resume.in_progress'|trans|escape('js') }}").show();
-            $('#resume-missing-delivery').hide();
             $.ajax({
                 url: "{{ url('Komoju42_admin_resume_methods') }}",
                 type: 'POST',
@@ -388,22 +386,11 @@
                 dataType: 'json',
                 data: JSON.stringify({ payment_ids: selectedIds }),
                 headers: { 'X-CSRF-Token': $("input[name='Komoju_config[_token]']").val() },
-                success: function(data) {
-                    status.removeClass('alert-info').addClass(data.missing_delivery.length ? 'alert-warning' : 'alert-success').text(data.message);
-                    data.setup.methods.forEach(function(method) {
-                        var choice = $('#komoju-resume-' + method.id);
-                        choice.data('visible', method.visible).prop('checked', method.visible);
-                        choice.closest('.form-check').find('.komoju-resume-visible').toggle(method.visible);
-                    });
-                    $('#komoju-payment-readiness-inline').toggle(!data.setup.ready);
-                    if (data.missing_delivery.length) {
-                        $('#resume-missing-delivery').text("{{ 'komoju_payment.admin.config.resume.missing_delivery'|trans|escape('js') }} " + data.missing_delivery.join(', ')).show();
-                    }
+                success: function() {
+                    window.location.reload();
                 },
                 error: function(xhr) {
                     status.removeClass('alert-info').addClass('alert-danger').text(xhr.responseJSON && xhr.responseJSON.message || "{{ 'komoju_payment.admin.config.resume.failed'|trans|escape('js') }}");
-                },
-                complete: function() {
                     choices.each(function() { $(this).prop('disabled', $(this).data('visible')); });
                     updateResumeButton();
                 }
