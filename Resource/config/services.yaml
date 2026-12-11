@@ -63,6 +63,9 @@ services:
     Plugin\Komoju42\EventListener\PendingCheckoutListener:
         class: Plugin\Komoju42\EventListener\PendingCheckoutListener
 
+    Plugin\Komoju42\EventListener\PaymentReadinessListener:
+        class: Plugin\Komoju42\EventListener\PaymentReadinessListener
+
     Plugin\Komoju42\EventListener\SqliteBusyTimeoutListener:
         tags:
             - { name: doctrine.middleware }

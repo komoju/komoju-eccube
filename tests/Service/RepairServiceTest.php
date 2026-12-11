@@ -58,7 +58,7 @@ class RepairServiceTest extends TestCase
 
         $summary = $service->repair();
         $this->assertSame(
-            ['orders_restored' => 0, 'orders_relinked' => 0, 'orphans_deleted' => 0, 'config_restored' => false],
+            ['orders_restored' => 0, 'orders_relinked' => 0, 'orphans_deleted' => 0, 'config_restored' => false, 'pending_methods' => []],
             $summary
         );
     }
@@ -378,163 +378,252 @@ class RepairServiceTest extends TestCase
         }
     }
 
-    // ----- relinkOrderPayments — mutates dtb_order, deletes dtb_payment -----
-    // Orders are repointed when a matching new Payment exists for the slug.
-    // Orphan Payments are deleted only when no Order still references them.
-
-    /** Arrange a repair() that only exercises the relink phase. */
-    private function arrangeRelinkOnly(array $oldMappings, array $newMappings, array $orphanOrderCounts = []): array
+    /** Stateful DBAL fixture so retries observe earlier restores and relinks. */
+    private function arrangeRepair(array $oldMappings, array $newMappings, array $orders): object
     {
-        $this->sm->method('tablesExist')->willReturnCallback(function ($names) {
-            $names = (array)$names;
-            return in_array('plg_komoju_payments_backup', $names, true);
+        $payments = array_fill_keys(array_column(array_merge($oldMappings, $newMappings), 'payment_id'), true);
+        $state = (object) [
+            'backups' => [
+                RepairService::BACKUP_ORDER_TABLE => [['id' => 7, 'order_id' => 42, 'komoju_session_id' => 'sess_backup']],
+                RepairService::BACKUP_CONFIG_TABLE => [['id' => 1, 'secret_key' => 'sk_backup']],
+                RepairService::BACKUP_PAYMENTS_TABLE => $oldMappings,
+            ],
+            'mappings' => $newMappings,
+            'orders' => $orders,
+            'payments' => $payments,
+            'options' => $payments,
+            'orderData' => [],
+            'config' => ['id' => 1, 'secret_key' => ''],
+            'failRelink' => false,
+        ];
+        $this->sm->method('tablesExist')->willReturnCallback(function ($names) use ($state) {
+            return isset($state->backups[$names[0]]);
         });
-
-        $this->conn->method('fetchAllAssociative')->willReturnCallback(function ($sql) use ($oldMappings, $newMappings) {
-            if (strpos($sql, 'plg_komoju_payments_backup') !== false) {
-                return $oldMappings;
-            }
-            if (strpos($sql, 'plg_komoju_payments') !== false) {
-                return $newMappings;
-            }
-            return [];
+        $this->sm->method('listTableColumns')->willReturnCallback(function ($table) {
+            return $table === 'plg_komoju_order'
+                ? ['id' => null, 'order_id' => null, 'komoju_session_id' => null]
+                : ['id' => null, 'secret_key' => null];
         });
-
-        // Orphan-Payment safety check: SELECT COUNT(*) FROM dtb_order WHERE payment_id = ?
-        $this->conn->method('fetchOne')->willReturnCallback(function ($sql, $params = []) use ($orphanOrderCounts) {
-            if (strpos($sql, 'dtb_order WHERE payment_id') !== false) {
-                $pid = $params[0] ?? null;
-                return $orphanOrderCounts[$pid] ?? 0;
+        $this->conn->method('fetchAllAssociative')->willReturnCallback(function ($sql) use ($state) {
+            foreach ($state->backups as $table => $rows) {
+                if (strpos($sql, $table) !== false) {
+                    return $rows;
+                }
             }
-            return null;
+            $this->assertSame('SELECT payment_id, name FROM plg_komoju_payments WHERE payment_id IS NOT NULL', $sql);
+            return $state->mappings;
         });
-
-        $execCalls = [];
-        $this->conn->method('executeStatement')->willReturnCallback(function ($sql, $params = []) use (&$execCalls) {
-            $execCalls[] = ['sql' => $sql, 'params' => $params];
+        $this->conn->method('fetchAssociative')->willReturnCallback(function ($sql) use ($state) {
+            $this->assertSame('SELECT * FROM plg_komoju_config_backup LIMIT 1', $sql);
+            return $state->backups[RepairService::BACKUP_CONFIG_TABLE][0];
+        });
+        $this->conn->method('fetchOne')->willReturnCallback(function ($sql, $params = []) use ($state) {
+            switch ($sql) {
+                case 'SELECT MAX(id) FROM plg_komoju_order':
+                    return empty($state->orderData) ? 0 : max(array_column($state->orderData, 'id'));
+                case 'SELECT COUNT(*) FROM plg_komoju_order WHERE order_id = ?':
+                    return isset($state->orderData[$params[0]]) ? 1 : 0;
+                case 'SELECT secret_key FROM plg_komoju_config WHERE id = 1':
+                    return $state->config['secret_key'];
+                case 'SELECT COUNT(*) FROM dtb_order WHERE payment_id = ?':
+                    return count(array_filter($state->orders, function ($id) use ($params) {
+                        return $id == $params[0];
+                    }));
+            }
+            $this->fail('Unexpected query: ' . $sql);
+        });
+        $this->conn->method('insert')->willReturnCallback(function ($table, $row) use ($state) {
+            $this->assertSame('plg_komoju_order', $table);
+            $state->orderData[$row['order_id']] = $row;
             return 1;
         });
-
-        return ['exec' => &$execCalls];
-    }
-
-    public function testRelinkRewritesOrderPaymentIds()
-    {
-        // paypay: Payment#50 → Payment#75.
-        $captures = $this->arrangeRelinkOnly(
-            [['payment_id' => 50, 'name' => 'paypay']],
-            [['payment_id' => 75, 'name' => 'paypay']]
-        );
-
-        $service = new RepairService(
-            $this->entityManager,
-            $this->createMock(EccubeConfig::class)
-        );
-        $summary = $service->repair();
-
-        $this->assertSame(1, $summary['orders_relinked']);
-
-        $update = null;
-        foreach ($captures['exec'] as $call) {
-            if (stripos($call['sql'], 'UPDATE dtb_order') !== false) { $update = $call; break; }
-        }
-        $this->assertNotNull($update, 'expected UPDATE dtb_order');
-        $this->assertSame([75, 50], $update['params']);
-    }
-
-    public function testRelinkSkipsWhenNewPaymentForSlugIsMissing()
-    {
-        // "linepay" existed in the old plugin but not the new install.
-        $captures = $this->arrangeRelinkOnly(
-            [['payment_id' => 50, 'name' => 'linepay']],
-            [['payment_id' => 75, 'name' => 'paypay']]
-        );
-
-        $service = new RepairService(
-            $this->entityManager,
-            $this->createMock(EccubeConfig::class)
-        );
-        $summary = $service->repair();
-
-        $this->assertSame(0, $summary['orders_relinked'],
-            'no relink should occur when the slug has no replacement');
-
-        foreach ($captures['exec'] as $call) {
-            $this->assertStringNotContainsString('UPDATE dtb_order', $call['sql'] ?? '',
-                'must not issue UPDATE dtb_order when no replacement exists');
-        }
-    }
-
-    public function testRelinkSkipsWhenOldAndNewIdsMatch()
-    {
-        // Same id on both sides → nothing to rewrite.
-        $captures = $this->arrangeRelinkOnly(
-            [['payment_id' => 50, 'name' => 'paypay']],
-            [['payment_id' => 50, 'name' => 'paypay']]
-        );
-
-        $service = new RepairService(
-            $this->entityManager,
-            $this->createMock(EccubeConfig::class)
-        );
-        $summary = $service->repair();
-
-        $this->assertSame(0, $summary['orders_relinked']);
-        foreach ($captures['exec'] as $call) {
-            $this->assertStringNotContainsString('UPDATE dtb_order', $call['sql'] ?? '');
-        }
-    }
-
-    public function testRelinkDeletesOrphanPaymentWithNoOrders()
-    {
-        // Old Payment#99 has no replacement and no orders → must be deleted.
-        $captures = $this->arrangeRelinkOnly(
-            [['payment_id' => 99, 'name' => 'old_method']],
-            [['payment_id' => 75, 'name' => 'paypay']],
-            [99 => 0]
-        );
-
-        $service = new RepairService(
-            $this->entityManager,
-            $this->createMock(EccubeConfig::class)
-        );
-        $summary = $service->repair();
-
-        $this->assertSame(1, $summary['orphans_deleted']);
-
-        $deletes = array_filter($captures['exec'], function ($call) {
-            return stripos($call['sql'], 'DELETE FROM') !== false;
+        $this->conn->method('update')->willReturnCallback(function ($table, $row, $criteria) use ($state) {
+            $this->assertSame('plg_komoju_config', $table);
+            $this->assertSame(['id' => 1], $criteria);
+            $state->config = array_merge($state->config, $row);
+            return 1;
         });
-        $deletes = array_values($deletes);
-        $this->assertCount(2, $deletes, 'orphan deletion issues two deletes (options, then payment)');
-        $this->assertStringContainsString('dtb_payment_option', $deletes[0]['sql']);
-        $this->assertStringContainsString('dtb_payment', $deletes[1]['sql']);
-        $this->assertSame([99], $deletes[0]['params']);
-        $this->assertSame([99], $deletes[1]['params']);
+        $this->conn->method('executeStatement')->willReturnCallback(function ($sql, $params = []) use ($state) {
+            if ($sql === 'UPDATE dtb_order SET payment_id = ? WHERE payment_id = ?') {
+                if ($state->failRelink) {
+                    throw new \RuntimeException('Relink failed');
+                }
+                $updated = 0;
+                foreach ($state->orders as $orderId => $paymentId) {
+                    if ($paymentId == $params[1]) {
+                        $state->orders[$orderId] = $params[0];
+                        $updated++;
+                    }
+                }
+                return $updated;
+            }
+            if ($sql === 'DELETE FROM dtb_payment_option WHERE payment_id = ?') {
+                $deleted = isset($state->options[$params[0]]) ? 1 : 0;
+                unset($state->options[$params[0]]);
+                return $deleted;
+            }
+            if ($sql === 'DELETE FROM dtb_payment WHERE id = ?') {
+                $deleted = isset($state->payments[$params[0]]) ? 1 : 0;
+                unset($state->payments[$params[0]]);
+                return $deleted;
+            }
+            if (strpos($sql, 'DROP TABLE IF EXISTS ') === 0) {
+                unset($state->backups[substr($sql, strlen('DROP TABLE IF EXISTS '))]);
+                return 0;
+            }
+            $this->fail('Unexpected statement: ' . $sql);
+        });
+
+        return $state;
     }
 
-    public function testRelinkPreservesOrphanPaymentStillReferencedByOrders()
+    private function repairService(): RepairService
     {
-        // Old Payment#99 has no replacement but 3 orders reference it —
-        // deleting it would cascade and break historical orders.
-        $captures = $this->arrangeRelinkOnly(
-            [['payment_id' => 99, 'name' => 'old_method']],
+        return new RepairService($this->entityManager, $this->createMock(EccubeConfig::class));
+    }
+
+    public function testRepairBeforeSyncRestoresDataAndRetainsBackups()
+    {
+        $state = $this->arrangeRepair([['payment_id' => 50, 'name' => 'paypay']], [], [42 => 50]);
+        $backups = $state->backups;
+        $service = $this->repairService();
+
+        $this->assertSame([
+            'orders_restored' => 1,
+            'orders_relinked' => 0,
+            'orphans_deleted' => 0,
+            'config_restored' => true,
+            'pending_methods' => ['paypay'],
+        ], $service->repair());
+        $this->assertSame('sess_backup', $state->orderData[42]['komoju_session_id']);
+        $this->assertSame('sk_backup', $state->config['secret_key']);
+        $this->assertSame([42 => 50], $state->orders);
+        $this->assertSame([50 => true], $state->payments);
+        $this->assertSame([50 => true], $state->options);
+        $this->assertSame($backups, $state->backups);
+        $this->assertTrue($service->hasBackupData());
+    }
+
+    public function testPartialRepairCanBeRepeatedAndCompletedAfterSync()
+    {
+        $state = $this->arrangeRepair([
+            ['payment_id' => 50, 'name' => 'paypay'],
+            ['payment_id' => 51, 'name' => 'linepay'],
+            ['payment_id' => 52, 'name' => 'linepay'],
+            ['payment_id' => 53, 'name' => 'au_pay'],
+        ], [['payment_id' => 75, 'name' => 'paypay']], [42 => 50, 43 => 51, 44 => 52, 45 => 53]);
+        $backups = $state->backups;
+        $service = $this->repairService();
+
+        $this->assertSame([
+            'orders_restored' => 1,
+            'orders_relinked' => 1,
+            'orphans_deleted' => 1,
+            'config_restored' => true,
+            'pending_methods' => ['au_pay', 'linepay'],
+        ], $service->repair());
+        $this->assertSame([42 => 75, 43 => 51, 44 => 52, 45 => 53], $state->orders);
+        $this->assertSame([51 => true, 52 => true, 53 => true, 75 => true], $state->payments);
+        $this->assertSame($state->payments, $state->options);
+        $this->assertSame($backups, $state->backups);
+
+        // Repeating without a sync must neither lose mappings nor redo restores.
+        $beforeRetry = clone $state;
+        $this->assertSame([
+            'orders_restored' => 0,
+            'orders_relinked' => 0,
+            'orphans_deleted' => 0,
+            'config_restored' => false,
+            'pending_methods' => ['au_pay', 'linepay'],
+        ], $service->repair());
+        $this->assertEquals($beforeRetry, $state);
+
+        // Sync creates replacements; keep credentials edited since restoration.
+        $state->mappings[] = ['payment_id' => 76, 'name' => 'linepay'];
+        $state->mappings[] = ['payment_id' => 77, 'name' => 'au_pay'];
+        $state->payments[76] = $state->payments[77] = true;
+        $state->config['secret_key'] = 'sk_updated';
+        $this->assertSame([
+            'orders_restored' => 0,
+            'orders_relinked' => 3,
+            'orphans_deleted' => 3,
+            'config_restored' => false,
+            'pending_methods' => [],
+        ], $service->repair());
+        $this->assertSame([42 => 75, 43 => 76, 44 => 76, 45 => 77], $state->orders);
+        $this->assertEquals([75 => true, 76 => true, 77 => true], $state->payments);
+        $this->assertSame([75 => true], $state->options);
+        $this->assertSame('sk_updated', $state->config['secret_key']);
+        $this->assertCount(1, $state->orderData);
+        $this->assertSame([], $state->backups);
+        $this->assertFalse($service->hasBackupData());
+    }
+
+    public function testCurrentPaymentWithHistoricalOrdersNeedsNoReplacement()
+    {
+        $state = $this->arrangeRepair(
+            [['payment_id' => 50, 'name' => 'paypay']],
+            [['payment_id' => 50, 'name' => 'paypay']],
+            [42 => 50]
+        );
+        $summary = $this->repairService()->repair();
+
+        $this->assertSame([], $summary['pending_methods']);
+        $this->assertSame(0, $summary['orders_relinked']);
+        $this->assertSame(0, $summary['orphans_deleted']);
+        $this->assertSame([42 => 50], $state->orders);
+        $this->assertSame([50 => true], $state->payments);
+        $this->assertSame([50 => true], $state->options);
+        $this->assertSame([], $state->backups);
+    }
+
+    public function testUnreferencedOldMethodDoesNotBlockCompletion()
+    {
+        $state = $this->arrangeRepair([['payment_id' => 99, 'name' => 'old_method']], [], []);
+        $summary = $this->repairService()->repair();
+
+        $this->assertSame([], $summary['pending_methods']);
+        $this->assertSame(0, $summary['orders_relinked']);
+        $this->assertSame(1, $summary['orphans_deleted']);
+        $this->assertSame([], $state->payments);
+        $this->assertSame([], $state->options);
+        $this->assertSame([], $state->backups);
+    }
+
+    public function testFailurePreservesBackupsForRetry()
+    {
+        $state = $this->arrangeRepair(
+            [['payment_id' => 50, 'name' => 'paypay']],
             [['payment_id' => 75, 'name' => 'paypay']],
-            [99 => 3]
+            [42 => 50]
         );
-
-        $service = new RepairService(
-            $this->entityManager,
-            $this->createMock(EccubeConfig::class)
-        );
-        $summary = $service->repair();
-
-        $this->assertSame(0, $summary['orphans_deleted'],
-            'must not delete a Payment that orders still reference');
-        foreach ($captures['exec'] as $call) {
-            $this->assertStringNotContainsString('DELETE FROM dtb_payment', $call['sql'] ?? '',
-                'orphan delete must not be issued when orders still reference the payment');
+        $state->failRelink = true;
+        $backups = $state->backups;
+        $service = $this->repairService();
+        try {
+            $service->repair();
+            $this->fail('Expected the relink failure to propagate');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('Relink failed', $e->getMessage());
         }
+        $this->assertSame($backups, $state->backups);
+        $this->assertSame([42 => 50], $state->orders);
+        $this->assertSame([50 => true, 75 => true], $state->payments);
+        $this->assertSame($state->payments, $state->options);
+        $this->assertSame('sess_backup', $state->orderData[42]['komoju_session_id']);
+        $this->assertSame('sk_backup', $state->config['secret_key']);
+
+        $state->failRelink = false;
+        $this->assertSame([
+            'orders_restored' => 0,
+            'orders_relinked' => 1,
+            'orphans_deleted' => 1,
+            'config_restored' => false,
+            'pending_methods' => [],
+        ], $service->repair());
+        $this->assertSame([42 => 75], $state->orders);
+        $this->assertSame([75 => true], $state->payments);
+        $this->assertSame([], $state->backups);
     }
 }
 

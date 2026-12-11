@@ -67,8 +67,8 @@ class RepairService
 
     /**
      * Triggered by the admin "支払方法を修復" button. Returns a summary:
-     *   orders_restored (int), orders_relinked (int),
-     *   orphans_deleted (int), config_restored (bool).
+     *   orders_restored (int), orders_relinked (int), orphans_deleted (int),
+     *   config_restored (bool), pending_methods (sorted unique slugs).
      */
     public function repair(): array
     {
@@ -78,6 +78,7 @@ class RepairService
             'orders_relinked' => 0,
             'orphans_deleted' => 0,
             'config_restored' => false,
+            'pending_methods' => [],
         ];
 
         if (!$this->tableExists($conn, self::BACKUP_ORDER_TABLE)
@@ -88,14 +89,17 @@ class RepairService
 
         $summary['orders_restored'] = $this->restoreOrderData($conn);
         $summary['config_restored'] = $this->restoreConfigData($conn);
-        list($relinked, $deleted) = $this->relinkOrderPayments($conn);
+        list($relinked, $deleted, $pendingMethods) = $this->relinkOrderPayments($conn);
         $summary['orders_relinked'] = $relinked;
         $summary['orphans_deleted'] = $deleted;
+        $summary['pending_methods'] = $pendingMethods;
 
-        // Drop backup tables — repair is a one-shot operation.
-        $conn->executeStatement('DROP TABLE IF EXISTS ' . self::BACKUP_ORDER_TABLE);
-        $conn->executeStatement('DROP TABLE IF EXISTS ' . self::BACKUP_CONFIG_TABLE);
-        $conn->executeStatement('DROP TABLE IF EXISTS ' . self::BACKUP_PAYMENTS_TABLE);
+        // Keep every backup until all historical orders have replacements.
+        if (empty($pendingMethods)) {
+            $conn->executeStatement('DROP TABLE IF EXISTS ' . self::BACKUP_ORDER_TABLE);
+            $conn->executeStatement('DROP TABLE IF EXISTS ' . self::BACKUP_CONFIG_TABLE);
+            $conn->executeStatement('DROP TABLE IF EXISTS ' . self::BACKUP_PAYMENTS_TABLE);
+        }
 
         return $summary;
     }
@@ -282,19 +286,19 @@ class RepairService
     /**
      * Re-link dtb_order rows from destroyed Payment IDs to the freshly
      * created ones, matched by stable slug in plg_komoju_payments.
-     * Returns [orders_relinked, orphan_payments_deleted].
+     * Returns [orders_relinked, orphan_payments_deleted, pending_methods].
      */
     private function relinkOrderPayments(Connection $conn): array
     {
         if (!$this->tableExists($conn, self::BACKUP_PAYMENTS_TABLE)) {
-            return [0, 0];
+            return [0, 0, []];
         }
 
         $oldMappings = $conn->fetchAllAssociative(
             'SELECT payment_id, name FROM ' . self::BACKUP_PAYMENTS_TABLE . ' WHERE payment_id IS NOT NULL'
         );
         if (empty($oldMappings)) {
-            return [0, 0];
+            return [0, 0, []];
         }
 
         $newMappings = $conn->fetchAllAssociative(
@@ -306,38 +310,38 @@ class RepairService
         }
 
         $relinked = 0;
+        $deleted = 0;
+        $pendingMethods = [];
         foreach ($oldMappings as $oldMapping) {
             $oldPaymentId = $oldMapping['payment_id'];
             $methodName = $oldMapping['name'];
-            if (!isset($newPaymentByName[$methodName])) {
+            $newPaymentId = $newPaymentByName[$methodName] ?? null;
+            if ($newPaymentId !== null && $oldPaymentId != $newPaymentId) {
+                $relinked += (int) $conn->executeStatement(
+                    'UPDATE dtb_order SET payment_id = ? WHERE payment_id = ?',
+                    [$newPaymentId, $oldPaymentId]
+                );
+            }
+
+            // A current payment is not an orphan, even if it is in the backup.
+            if (in_array($oldPaymentId, $newPaymentByName)) {
                 continue;
             }
-            $newPaymentId = $newPaymentByName[$methodName];
-            if ($oldPaymentId == $newPaymentId) {
-                continue;
-            }
-            $relinked += (int)$conn->executeStatement(
-                'UPDATE dtb_order SET payment_id = ? WHERE payment_id = ?',
-                [$newPaymentId, $oldPaymentId]
-            );
-        }
-
-        $allOldPaymentIds = array_column($oldMappings, 'payment_id');
-        $allNewPaymentIds = array_values($newPaymentByName);
-        $orphanIds = array_diff($allOldPaymentIds, $allNewPaymentIds);
-
-        $deleted = 0;
-        foreach ($orphanIds as $orphanId) {
             $orderCount = $conn->fetchOne(
                 'SELECT COUNT(*) FROM dtb_order WHERE payment_id = ?',
-                [$orphanId]
+                [$oldPaymentId]
             );
-            if ($orderCount == 0) {
-                $conn->executeStatement('DELETE FROM dtb_payment_option WHERE payment_id = ?', [$orphanId]);
-                $deleted += (int)$conn->executeStatement('DELETE FROM dtb_payment WHERE id = ?', [$orphanId]);
+            if ($orderCount > 0) {
+                $pendingMethods[$methodName] = true;
+                continue;
             }
+            $conn->executeStatement('DELETE FROM dtb_payment_option WHERE payment_id = ?', [$oldPaymentId]);
+            $deleted += (int) $conn->executeStatement('DELETE FROM dtb_payment WHERE id = ?', [$oldPaymentId]);
         }
-        return [$relinked, $deleted];
+        $pendingMethods = array_keys($pendingMethods);
+        sort($pendingMethods, SORT_STRING);
+
+        return [$relinked, $deleted, $pendingMethods];
     }
 
     // ------------------------------------------------------------------

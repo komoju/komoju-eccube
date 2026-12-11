@@ -77,6 +77,48 @@
             <div class="c-contentsArea__primaryCol">
                 <div class="c-primaryCol">
 
+                    {# Visibility is managed on EC-CUBE's payment settings page; this card
+                       appears only while checkout has no usable KOMOJU method. #}
+                    {% if not payment_setup.ready %}
+                    <div id="komoju-payment-readiness-inline" class="alert alert-warning mb-4" role="alert">
+                        {{ 'komoju_payment.admin.config.readiness.warning'|trans }}
+                    </div>
+                    <div id="komoju-payment-resume" class="card rounded border-0 mb-4">
+                        <div class="card-header"><span>{{ 'komoju_payment.admin.config.resume.title'|trans }}</span></div>
+                        <div class="card-body">
+                            <p>{{ 'komoju_payment.admin.config.resume.hint'|trans }}</p>
+                            {% if resume_error %}
+                                <div id="resume-availability-error" class="alert alert-warning" role="alert">{{ resume_error|trans }}</div>
+                                <button type="button" id="btn-check-availability" class="btn btn-outline-primary">{{ 'komoju_payment.admin.config.resume.retry'|trans }}</button>
+                            {% else %}
+                            {% for method in payment_setup.methods %}
+                                <div class="form-check mb-2">
+                                    <input type="checkbox" class="form-check-input komoju-resume-choice" id="komoju-resume-{{ method.id }}" value="{{ method.id }}" data-visible="{{ method.visible ? 'true' : 'false' }}"{% if method.visible %} checked disabled{% endif %}>
+                                    <label class="form-check-label" for="komoju-resume-{{ method.id }}">
+                                        {{ method.name }}
+                                        {% if method.visible %}<span class="text-muted"> — {{ 'komoju_payment.admin.config.resume.already_visible'|trans }}</span>{% endif %}
+                                    </label>
+                                    {% if not method.has_delivery %}
+                                        <div class="text-warning">{{ 'komoju_payment.admin.config.resume.no_delivery'|trans }}</div>
+                                    {% endif %}
+                                </div>
+                            {% else %}
+                                <p class="text-muted">{{ 'komoju_payment.admin.config.resume.empty'|trans }}</p>
+                            {% endfor %}
+                            {% if payment_setup.methods %}
+                                <button type="button" id="btn-resume-methods" class="btn btn-primary mt-2" disabled>{{ 'komoju_payment.admin.config.resume.button'|trans }}</button>
+                            {% endif %}
+                            {% endif %}
+                            <div id="resume-status" class="alert mt-3" role="status" aria-live="polite" style="display:none;"></div>
+                            <p class="text-muted mt-3 mb-0">
+                                {{ 'komoju_payment.admin.config.resume.settings_hint'|trans }}
+                                <a href="{{ url('admin_setting_shop_payment') }}">{{ 'komoju_payment.admin.config.payment_settings_link'|trans }}</a> ·
+                                <a href="{{ url('admin_setting_shop_delivery') }}">{{ 'komoju_payment.admin.config.resume.delivery_link'|trans }}</a>
+                            </p>
+                        </div>
+                    </div>
+                    {% endif %}
+
                     {# Top-of-page banner: shown only when uninstall-time backup
                        data is present. Clicking the link scrolls down to the
                        Maintenance section where the actual action lives. The
@@ -154,6 +196,7 @@
                                     <span>{{ 'komoju_payment.admin.config.label.komoju_pay_type'|trans }}</span>
                                 </div>
                                 <div class="col mb-2">
+                                    <p class="text-muted mb-2">{{ 'komoju_payment.admin.config.sync_hint'|trans }}</p>
                                     {% if is_connected %}
                                         <div id="komoju-pay-methods" class="mb-2">
                                             {% for pay in komoju_pays %}
@@ -318,6 +361,42 @@
         })
         {% endif %}
 
+        $('#btn-check-availability').click(function() { window.location.reload(); });
+
+        function updateResumeButton() {
+            $('#btn-resume-methods').prop('disabled', $('.komoju-resume-choice:checked:not(:disabled)').length === 0);
+        }
+        $('.komoju-resume-choice').on('change', updateResumeButton);
+        $('#btn-resume-methods').click(function() {
+            var btn = $(this);
+            var choices = $('.komoju-resume-choice');
+            var selectedIds = choices.filter(':checked:not(:disabled)').map(function() { return Number(this.value); }).get();
+            if (!selectedIds.length) {
+                return;
+            }
+            var status = $('#resume-status');
+            btn.prop('disabled', true);
+            choices.prop('disabled', true);
+            status.removeClass('alert-success alert-warning alert-danger').addClass('alert-info')
+                .text("{{ 'komoju_payment.admin.config.resume.in_progress'|trans|escape('js') }}").show();
+            $.ajax({
+                url: "{{ url('Komoju42_admin_resume_methods') }}",
+                type: 'POST',
+                contentType: 'application/json',
+                dataType: 'json',
+                data: JSON.stringify({ payment_ids: selectedIds }),
+                headers: { 'X-CSRF-Token': $("input[name='Komoju_config[_token]']").val() },
+                success: function() {
+                    window.location.reload();
+                },
+                error: function(xhr) {
+                    status.removeClass('alert-info').addClass('alert-danger').text(xhr.responseJSON && xhr.responseJSON.message || "{{ 'komoju_payment.admin.config.resume.failed'|trans|escape('js') }}");
+                    choices.each(function() { $(this).prop('disabled', $(this).data('visible')); });
+                    updateResumeButton();
+                }
+            });
+        });
+
         function doSync(btn) {
             var status = $("#sync-status");
             var secretKey = $("#{{ form.secret_key.vars.id }}").val();
@@ -387,7 +466,7 @@
                 dataType: "json",
                 headers: { "X-CSRF-Token": $("input[name='Komoju_config[_token]']").val() },
                 success: function(data){
-                    status.text(data.message || "{{ 'komoju_payment.admin.config.repair.done'|trans }}").css("color", "green");
+                    status.text(data.message || "{{ 'komoju_payment.admin.config.repair.done'|trans }}").css("color", data.complete ? "green" : "#856404");
                     btn.prop("disabled", false);
                     btn.find("i").removeClass("fa-spin");
                 },

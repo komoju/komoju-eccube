@@ -9,16 +9,36 @@ komoju_payment.admin.config.section.payment: 決済設定
 komoju_payment.admin.config.section.webhook: Webhook設定
 komoju_payment.admin.config.section.advanced: ログ・詳細設定
 komoju_payment.admin.config.section.maintenance: メンテナンス
-komoju_payment.admin.config.repair.label: KOMOJUの決済情報を再紐付け
-komoju_payment.admin.config.repair.hint: 一度プラグインをアンインストールして再インストールした後、過去の注文に支払方法が表示されない場合は、こちらから再紐付けできます。アンインストール時のバックアップから過去のKOMOJU決済情報を復元し、現在のKOMOJU決済方法に再紐付けします。
-komoju_payment.admin.config.repair.detected: アンインストール時に保存されたKOMOJU決済データが見つかりました。メンテナンスセクションから再紐付けを実行できます。
-komoju_payment.admin.config.repair.banner_action: メンテナンスを開く
-komoju_payment.admin.config.repair.button: 再紐付けを実行
+komoju_payment.admin.config.repair.label: 過去の決済データを修復
+komoju_payment.admin.config.repair.hint: アンインストール後に再インストールした場合のみ、バックアップからKOMOJU決済データを復元し、過去の注文を再紐付けします。支払方法の表示は変更されません。通常の更新では不要です。
+komoju_payment.admin.config.repair.detected: 以前のインストールで保存されたKOMOJU決済データが見つかりました。過去のデータの修復は、支払方法の利用再開とは別の操作です。
+komoju_payment.admin.config.repair.banner_action: 過去のデータの修復を確認
+komoju_payment.admin.config.repair.button: 過去の決済データを修復
 komoju_payment.admin.config.repair.confirm: 過去の注文を現在のKOMOJU決済情報に再紐付けします。この操作は取り消せません。続行してもよろしいですか？
 komoju_payment.admin.config.repair.in_progress: 再紐付け中...
 komoju_payment.admin.config.repair.done: '再紐付けが完了しました。最新の情報を表示するにはページを再読み込みしてください。'
 komoju_payment.admin.config.repair.failed: 再紐付けに失敗しました。
 komoju_payment.admin.config.repair.success: '再紐付けが完了しました。注文 %orders_relinked% 件を再紐付け、%orders_restored% 件のKOMOJU注文データを復元、%orphans_deleted% 件の不要な支払方法を削除しました。最新の情報を表示するにはページを再読み込みしてください。'
+komoju_payment.admin.config.repair.incomplete: '再紐付けが完了していません。未対応の決済方法：%pending_methods%。バックアップは保持されています。復元された認証情報を使うためにページを再読み込みし、決済方法を更新してから再紐付けを再実行してください。利用できなくなった決済方法については、KOMOJUサポートにお問い合わせください。'
+komoju_payment.admin.config.readiness.warning: KOMOJUプラグインは有効ですが、表示中のKOMOJU支払方法に有効な配送方法が割り当てられていません。受注を再開する前に支払方法を確認してください。
+komoju_payment.admin.config.readiness.action: 支払方法を確認
+komoju_payment.admin.config.resume.title: 支払方法の利用を再開
+komoju_payment.admin.config.resume.hint: KOMOJUで現在利用できる支払方法のみ表示しています。選択した支払方法だけが購入画面に表示され、名称・手数料・配送方法などの設定は変わりません。
+komoju_payment.admin.config.resume.button: 選択した支払方法を再開
+komoju_payment.admin.config.resume.already_visible: 表示中
+komoju_payment.admin.config.resume.no_delivery: 有効な配送方法が割り当てられていません。購入画面に表示するには配送方法の設定が必要です。
+komoju_payment.admin.config.resume.empty: 保存済みのKOMOJU認証情報で利用可能な登録済み支払方法がありません。下の認証情報とKOMOJUアカウントを確認し、未登録の場合は決済方法を同期してください。
+komoju_payment.admin.config.resume.settings_hint: 支払方法の非表示・詳細設定や配送方法の割り当てはこちら：
+komoju_payment.admin.config.resume.delivery_link: 配送方法設定
+komoju_payment.admin.config.resume.in_progress: 選択した支払方法を再開中...
+komoju_payment.admin.config.resume.success: '選択した支払方法 %count% 件を表示にしました。既存の店舗設定は維持されています。'
+komoju_payment.admin.config.resume.missing_delivery: 購入画面に表示するには、次の支払方法に有効な配送方法を割り当ててください：
+komoju_payment.admin.config.resume.invalid_selection: 現在KOMOJUで利用可能な登録済み支払方法を1件以上選択してください。支払方法は再開されていません。ページを再読み込みして選択肢を確認してください。
+komoju_payment.admin.config.resume.failed: 支払方法を再開できませんでした。ページを再読み込みして現在の状態を確認し、再度お試しください。
+komoju_payment.admin.config.resume.credentials_required: 下のKOMOJU API認証情報を保存し、ページを再読み込みして利用可能な支払方法を確認してください。利用可否を確認できるまで再開できません。
+komoju_payment.admin.config.resume.check_failed: KOMOJUでの利用可否を確認できませんでした。保存済みのAPI認証情報と接続を確認して再度お試しください。支払方法は再開されていません。
+komoju_payment.admin.config.resume.retry: 利用可能な支払方法を再確認
+komoju_payment.admin.config.sync_hint: KOMOJUアカウントで利用可能な決済方法が変わった場合に更新してください。非表示の支払方法は再開されません。新しく同期された方法は、店舗で設定するまで非表示・配送方法未設定のままです。
 komoju_payment.admin.config.label:secret_key: 非公開鍵
 komoju_payment.admin.config.label:publishable_key: 公開用鍵
 komoju_payment.admin.config.label:merchant_uuid: クライアント UUID

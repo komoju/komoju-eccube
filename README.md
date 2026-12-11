@@ -9,7 +9,7 @@ Customers are redirected to KOMOJU's hosted payment page at checkout. Card data 
 
 ## Supported Payment Methods
 
-Payment methods enabled in your KOMOJU account are automatically synced to EC-CUBE:
+Payment methods available to your KOMOJU account can be synchronized from the plugin settings:
 
 - Credit cards (Visa, Mastercard, JCB, AMEX, Diners, Discover)
 - Konbini (convenience store payments)
@@ -39,7 +39,17 @@ Payment methods enabled in your KOMOJU account are automatically synced to EC-CU
 4. Go to **KOMOJU Payment > Settings** and enter your API keys from the [KOMOJU dashboard](https://app.komoju.com).
 5. Click **Connect to KOMOJU** to sync available payment methods.
 6. Register the displayed webhook endpoint URL and secret in your KOMOJU dashboard's webhook settings.
-7. Under **Shop Settings > Delivery Method**, associate KOMOJU payment with your delivery methods.
+7. Under **Shop Settings > Payment Method**, show the methods you want to offer, and under **Shop Settings > Delivery Method**, assign them to delivery methods. Newly synchronized methods start hidden and unassigned. While checkout has no usable KOMOJU method, KOMOJU settings also shows **Resume payment methods**, which shows several methods in one step and flags any that still need a delivery assignment.
+
+## Updating
+
+Updates do not add payment methods or change existing payment settings and delivery associations. To refresh the methods available to your account, use **Update payment methods** in KOMOJU settings. Synchronization preserves existing shop settings, adds new methods as hidden and unassigned, and removes methods no longer returned by KOMOJU.
+
+Disabling and re-enabling this version preserves payment visibility, including repeated lifecycle commands. Older versions hid payments on disable without recording their previous visibility. After upgrading from an older version, the dashboard and plugin list show a notice while no visible KOMOJU method has an enabled delivery assignment. KOMOJU settings then shows **Resume payment methods**, where you select the methods you want to offer. Hidden methods are not preselected; resuming preserves existing names, fees, limits, and delivery associations without synchronizing or repairing historical data, and methods without an enabled delivery assignment are flagged. The section is shown only while checkout has no usable KOMOJU method; otherwise manage visibility under **Shop Settings > Payment Method**. The notice is advisory, not a forced setup step. Use maintenance mode until checkout is verified, and do not uninstall/reinstall as an update shortcut.
+
+The recovery page lists only registered methods currently available in KOMOJU using your saved API credentials, and rechecks availability before resuming your selection. Missing credentials or a failed availability check block resumption without changing payment settings. Save valid credentials and reload the page to retry. These checks do not synchronize methods; updates and disable/enable cycles do not require a KOMOJU API call.
+
+After a reinstall, **Repair historical payment data** retains its backups while historical orders still need payment mappings. This is separate from resuming payment methods and is not needed for a normal upgrade. If repair is incomplete, refresh the settings page, synchronize available methods, and retry repair. If a required method is no longer available, contact support; the remaining backup is kept for recovery.
 
 ## Webhook Events
 

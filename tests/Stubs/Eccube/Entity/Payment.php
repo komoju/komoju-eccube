@@ -23,7 +23,7 @@ class Payment
     public function setRuleMin($min) { $this->rule_min = $min; return $this; }
     public function getRuleMax() { return $this->rule_max; }
     public function setRuleMax($max) { $this->rule_max = $max; return $this; }
-    public function getVisible() { return $this->visible; }
+    public function isVisible() { return $this->visible; }
     public function setVisible($visible) { $this->visible = $visible; return $this; }
     public function getSortNo() { return $this->sort_no; }
     public function setSortNo($no) { $this->sort_no = $no; return $this; }

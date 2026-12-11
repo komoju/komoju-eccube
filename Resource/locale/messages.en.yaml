@@ -9,16 +9,36 @@ komoju_payment.admin.config.section.payment: Payment Settings
 komoju_payment.admin.config.section.webhook: Webhook Configuration
 komoju_payment.admin.config.section.advanced: Logging & Advanced
 komoju_payment.admin.config.section.maintenance: Maintenance
-komoju_payment.admin.config.repair.label: Re-link KOMOJU payment data
-komoju_payment.admin.config.repair.hint: "If you uninstalled and re-installed the plugin and your historical orders no longer show their KOMOJU payment method, run this to restore the data backed up at uninstall and re-link past orders to the current KOMOJU payment methods."
-komoju_payment.admin.config.repair.detected: "KOMOJU payment data from a previous install was detected. You can re-link it from the Maintenance section below."
-komoju_payment.admin.config.repair.banner_action: Open Maintenance
-komoju_payment.admin.config.repair.button: Re-link payment data
+komoju_payment.admin.config.repair.label: Repair historical payment data
+komoju_payment.admin.config.repair.hint: "Only after an uninstall/reinstall: restore backed-up KOMOJU data and re-link historical orders. This does not change payment visibility and is not needed for a normal upgrade."
+komoju_payment.admin.config.repair.detected: "Historical KOMOJU payment data from a previous install was detected. Recovery is separate from resuming checkout methods."
+komoju_payment.admin.config.repair.banner_action: Review historical recovery
+komoju_payment.admin.config.repair.button: Repair historical payment data
 komoju_payment.admin.config.repair.confirm: "This will re-link historical orders to the current KOMOJU payment data. This action cannot be undone. Are you sure you want to continue?"
 komoju_payment.admin.config.repair.in_progress: Re-linking...
 komoju_payment.admin.config.repair.done: 'Re-linking completed. Please refresh the page to see the updated data.'
 komoju_payment.admin.config.repair.failed: Re-linking failed.
 komoju_payment.admin.config.repair.success: 'Re-linking completed. Re-linked %orders_relinked% order(s), restored %orders_restored% KOMOJU order record(s), removed %orphans_deleted% unused payment method(s). Please refresh the page to see the updated data.'
+komoju_payment.admin.config.repair.incomplete: 'Re-linking is incomplete. Pending methods: %pending_methods%. Backups have been retained. Refresh this page to use the restored credentials, sync payment methods, then retry re-linking. If a method is no longer available, contact KOMOJU support.'
+komoju_payment.admin.config.readiness.warning: 'KOMOJU is enabled, but no visible KOMOJU payment method is assigned to an enabled delivery method. Review payment methods before accepting orders.'
+komoju_payment.admin.config.readiness.action: Review payment methods
+komoju_payment.admin.config.resume.title: Resume payment methods
+komoju_payment.admin.config.resume.hint: 'Only payment methods currently available in KOMOJU are listed. Only the methods you select will appear at checkout; their names, fees, delivery assignments and other settings stay the same.'
+komoju_payment.admin.config.resume.button: Resume selected methods
+komoju_payment.admin.config.resume.already_visible: Already visible
+komoju_payment.admin.config.resume.no_delivery: No enabled delivery method is assigned. A delivery assignment is required before this method can appear at checkout.
+komoju_payment.admin.config.resume.empty: No registered payment methods are available with your saved KOMOJU credentials. Check your account and credentials below, or synchronize methods if you have not registered them yet.
+komoju_payment.admin.config.resume.settings_hint: 'To hide methods, edit their settings, or assign delivery methods:'
+komoju_payment.admin.config.resume.delivery_link: Delivery Method Settings
+komoju_payment.admin.config.resume.in_progress: Resuming selected payment methods...
+komoju_payment.admin.config.resume.success: '%count% selected payment method(s) are now visible. Existing shop settings were preserved.'
+komoju_payment.admin.config.resume.missing_delivery: 'Still requires an enabled delivery assignment before checkout:'
+komoju_payment.admin.config.resume.invalid_selection: Select at least one registered method currently available in KOMOJU. No methods were resumed. Reload this page to check the available choices.
+komoju_payment.admin.config.resume.failed: Payment methods could not be resumed. Refresh the page to check their status, then try again.
+komoju_payment.admin.config.resume.credentials_required: Save your KOMOJU API credentials below, then reload this page to check available payment methods. No methods can be resumed until availability is verified.
+komoju_payment.admin.config.resume.check_failed: KOMOJU availability could not be verified. Check your saved API credentials and connection, then try again. No methods were resumed.
+komoju_payment.admin.config.resume.retry: Check availability again
+komoju_payment.admin.config.sync_hint: Refresh only when your KOMOJU account availability changes. This does not resume hidden methods. Newly synchronized methods remain hidden and unassigned until you configure them.
 komoju_payment.admin.config.label:secret_key: Secret Key
 komoju_payment.admin.config.label:publishable_key: Publishable Key
 komoju_payment.admin.config.label:merchant_uuid: Merchant UUID
