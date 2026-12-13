@@ -33,17 +33,21 @@ Payment methods available to your KOMOJU account can be synchronized from the pl
 
 ## Installation
 
-1. Download the plugin archive from [Releases](https://github.com/komoju/komoju-eccube/releases) (or archive the repository root yourself).
-2. In the EC-CUBE admin panel, go to **Owner's Store > Plugins > Upload and Install** and upload the archive.
+1. In the EC-CUBE admin panel, open **Owner's Store** and search for [KOMOJU](https://www.ec-cube.net/products/detail.php?product_id=3471).
+2. Install the plugin from the Store. For manual installation, use **Upload and Install** with the [release archive](https://github.com/komoju/komoju-eccube/releases).
 3. Enable the plugin and clear the cache (**Content Management > Cache Management**).
 4. Go to **KOMOJU Payment > Settings** and enter your API keys from the [KOMOJU dashboard](https://app.komoju.com).
 5. Click **Connect to KOMOJU** to sync available payment methods.
 6. Register the displayed webhook endpoint URL and secret in your KOMOJU dashboard's webhook settings.
-7. Under **Shop Settings > Payment Method**, show the methods you want to offer, and under **Shop Settings > Delivery Method**, assign them to delivery methods. Newly synchronized methods start hidden and unassigned. While checkout has no usable KOMOJU method, KOMOJU settings also shows **Resume payment methods**, which shows several methods in one step and flags any that still need a delivery assignment.
+7. Newly synchronized methods start hidden and unassigned. Select the methods to offer under **Resume payment methods** and assign them under **Shop Settings > Delivery Method**.
 
 ## Updating
 
-Back up the shop files and database and put the shop in maintenance mode. Keep the plugin enabled if it is already enabled. Prefer the command line for production shops.
+Back up the shop files and database, record visible methods for each delivery method, and turn on **manual maintenance**. The Store's automatic maintenance ends before you re-enable the plugin.
+
+**Owner's Store:** Update from the installed plugin list, then enable KOMOJU. **When updating from 1.4.0 or earlier, enabling alone is not enough.** The old version hides all methods without recording visibility. Open **KOMOJU > Settings > Resume payment methods**, select only the methods you previously offered, and verify checkout for each delivery method before ending maintenance. If interrupted, retry the update from the plugin list. Do not uninstall or run repair.
+
+**Manual updates:** Keep the plugin enabled if already enabled. Prefer the command line over archive upload.
 
 If the admin uploader reports that the previous version is still loaded, return to the plugin list and upload the same archive once more. This stops the old version from adding default payment methods. If the redirect shows a system error, sign in again and check the plugin list before retrying: EC-CUBE may still be rebuilding its cache. If the update remains incomplete, contact support. Do not uninstall the plugin or run repair.
 
@@ -59,9 +63,9 @@ php bin/console cache:warmup
 
 Before reopening checkout, verify the payment methods for each delivery method. An update cannot reconstruct choices already overwritten by an earlier version.
 
-Updates do not add payment methods or change existing payment settings and delivery associations. To refresh the methods available to your account, use **Update payment methods** in KOMOJU settings. Synchronization preserves existing shop settings, adds new methods as hidden and unassigned, and removes methods no longer returned by KOMOJU. An empty or invalid response leaves payment methods unchanged. If one shop payment is linked to different KOMOJU methods, checkout and recovery cannot use it. Contact support to resolve the conflict before synchronizing again.
+Updates do not add payment methods. To refresh the methods available to your account, use **Update payment methods** in KOMOJU settings. Synchronization preserves existing shop settings, adds new methods as hidden and unassigned, and removes methods no longer returned by KOMOJU. An empty or invalid response leaves payment methods unchanged. If one shop payment is linked to different KOMOJU methods, checkout and recovery cannot use it. Contact support to resolve the conflict before synchronizing again.
 
-Disabling and re-enabling this version preserves payment visibility, including repeated lifecycle commands. Older versions hid payments on disable without recording their previous visibility. After upgrading from an older version, the dashboard and plugin list show a notice while no visible KOMOJU method has an enabled delivery assignment. KOMOJU settings then shows **Resume payment methods**, where you select the methods you want to offer. Hidden methods are not preselected; resuming preserves existing names, fees, limits, and delivery associations without synchronizing or repairing historical data, and methods without an enabled delivery assignment are flagged. The section is shown only while checkout has no usable KOMOJU method; otherwise manage visibility under **Shop Settings > Payment Method**. The notice is advisory, not a forced setup step. Use maintenance mode until checkout is verified, and do not uninstall/reinstall as an update shortcut.
+Disabling and re-enabling this version preserves visibility. If no visible KOMOJU method has an enabled delivery assignment, the dashboard and plugin list show a warning. **Resume payment methods** stays available in settings while eligible hidden methods remain. Resuming preserves names, fees, limits and delivery assignments. To hide a method, use **Shop Settings > Payment Method**.
 
 The recovery page lists only registered methods currently available in KOMOJU using your saved API credentials, and rechecks availability before resuming your selection. Missing credentials or a failed availability check block resumption without changing payment settings. Save valid credentials and reload the page to retry. These checks do not synchronize methods; updates and disable/enable cycles do not require a KOMOJU API call.
 

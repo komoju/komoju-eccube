@@ -22,7 +22,7 @@ komoju_payment.admin.config.repair.done: 'Re-linking completed. Please refresh t
 komoju_payment.admin.config.repair.failed: Re-linking failed.
 komoju_payment.admin.config.repair.success: 'Re-linking completed. Re-linked %orders_relinked% order(s), restored %orders_restored% KOMOJU order record(s), removed %orphans_deleted% unused payment method(s). Please refresh the page to see the updated data.'
 komoju_payment.admin.config.repair.incomplete: 'Re-linking is incomplete. Pending methods: %pending_methods%. Backups have been retained. Refresh this page to use the restored credentials, sync payment methods, then retry re-linking. If a method is no longer available, contact KOMOJU support.'
-komoju_payment.admin.config.readiness.warning: 'KOMOJU is enabled, but no visible KOMOJU payment method is assigned to an enabled delivery method. Review payment methods before accepting orders.'
+komoju_payment.admin.config.readiness.warning: 'No visible KOMOJU payment method has an enabled delivery assignment. If you updated from 1.4.0 or earlier through the Owner’s Store, the old version hid your methods. Select the methods to resume and check delivery assignments before accepting orders.'
 komoju_payment.admin.config.readiness.action: Review payment methods
 komoju_payment.admin.config.upgrade_pending: 'The KOMOJU update is incomplete. Retry the update from the plugin list. If it fails again, contact support. Do not uninstall the plugin.'
 komoju_payment.admin.config.resume.title: Resume payment methods

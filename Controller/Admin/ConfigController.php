@@ -150,8 +150,6 @@ class ConfigController extends AbstractController
             }
         }
 
-        // The page reloads after success, so report through EC-CUBE's admin alerts:
-        // the resume section is usually gone once checkout has a usable method.
         $message = trans('komoju_payment.admin.config.resume.success', ['%count%' => count($selectedIds)]);
         $this->addSuccess($message, 'admin');
         if ($missingDelivery) {
