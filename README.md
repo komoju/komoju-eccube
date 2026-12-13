@@ -49,7 +49,7 @@ Disabling and re-enabling this version preserves payment visibility, including r
 
 The recovery page lists only registered methods currently available in KOMOJU using your saved API credentials, and rechecks availability before resuming your selection. Missing credentials or a failed availability check block resumption without changing payment settings. Save valid credentials and reload the page to retry. These checks do not synchronize methods; updates and disable/enable cycles do not require a KOMOJU API call.
 
-After a reinstall, **Repair historical payment data** retains its backups while historical orders still need payment mappings. This is separate from resuming payment methods and is not needed for a normal upgrade. If repair is incomplete, refresh the settings page, synchronize available methods, and retry repair. If a required method is no longer available, contact support; the remaining backup is kept for recovery.
+After a reinstall, **Repair historical payment data** restores missing records and credentials first. It only re-links orders when every required payment method is available. If repair is incomplete, refresh the settings page, synchronize available methods, and retry repair. If a required method is no longer available, contact support. Complete recovery before uninstalling again to avoid overwriting the backup. This is separate from resuming payment methods and is not needed for a normal upgrade.
 
 ## Webhook Events
 

@@ -8,6 +8,7 @@ use Doctrine\ORM\EntityManagerInterface;
 use Eccube\Common\EccubeConfig;
 use PDO;
 use PHPUnit\Framework\TestCase;
+use Plugin\Komoju42\Service\Method\KomojuPayment;
 use Plugin\Komoju42\Service\RepairService;
 
 class RepairServiceDatabaseTest extends TestCase
@@ -19,10 +20,11 @@ class RepairServiceDatabaseTest extends TestCase
     {
         $this->db = new PDO('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
         $this->db->exec('PRAGMA foreign_keys = ON');
-        $this->db->exec('CREATE TABLE dtb_payment (id INTEGER PRIMARY KEY, visible INTEGER NOT NULL DEFAULT 0)');
+        $this->db->exec('CREATE TABLE dtb_payment (id INTEGER PRIMARY KEY, visible INTEGER NOT NULL DEFAULT 0,
+            method_class TEXT DEFAULT ' . $this->db->quote(KomojuPayment::class) . ')');
         $this->db->exec('CREATE TABLE dtb_order (id INTEGER PRIMARY KEY, payment_id INTEGER REFERENCES dtb_payment(id))');
         $this->db->exec('CREATE TABLE dtb_payment_option (payment_id INTEGER REFERENCES dtb_payment(id), delivery_id INTEGER)');
-        $this->db->exec('CREATE TABLE plg_komoju_payments (name TEXT PRIMARY KEY, payment_id INTEGER REFERENCES dtb_payment(id))');
+        $this->db->exec('CREATE TABLE plg_komoju_payments (name TEXT, payment_id INTEGER REFERENCES dtb_payment(id))');
         $this->db->exec('CREATE TABLE plg_komoju_payments_backup (name TEXT PRIMARY KEY, payment_id INTEGER)');
         $this->db->exec('INSERT INTO dtb_payment (id) VALUES (1), (2), (3), (11)');
         $this->db->exec('INSERT INTO dtb_order VALUES (1, 1), (2, 2)');
@@ -40,6 +42,10 @@ class RepairServiceDatabaseTest extends TestCase
         });
         $connection = $this->createMock(Connection::class);
         $connection->method('createSchemaManager')->willReturn($schema);
+        $connection->method('beginTransaction')->willReturnCallback([$this->db, 'beginTransaction']);
+        $connection->method('isTransactionActive')->willReturnCallback([$this->db, 'inTransaction']);
+        $connection->method('commit')->willReturnCallback([$this->db, 'commit']);
+        $connection->method('rollBack')->willReturnCallback([$this->db, 'rollBack']);
         $connection->method('fetchOne')->willReturnCallback(function ($sql, $params = []) {
             return $this->statement($sql, $params)->fetchColumn();
         });
@@ -47,6 +53,9 @@ class RepairServiceDatabaseTest extends TestCase
             return $this->statement($sql, $params)->fetchAll(PDO::FETCH_ASSOC);
         });
         $connection->method('executeStatement')->willReturnCallback(function ($sql, $params = []) {
+            if (strpos($sql, 'DROP TABLE') === 0) {
+                $this->assertFalse($this->db->inTransaction(), 'DDL would implicitly commit on MySQL.');
+            }
             return $this->statement($sql, $params)->rowCount();
         });
         $em = $this->createMock(EntityManagerInterface::class);
@@ -61,51 +70,99 @@ class RepairServiceDatabaseTest extends TestCase
         $this->assertSame(['credit_card', 'paypay'], $summary['pending_methods']);
         $this->assertTrue($this->service->hasBackupData());
         $this->assertSame([1, 2], $this->orderPaymentIds());
-        $this->assertSame([1, 2, 11], $this->statement('SELECT id FROM dtb_payment ORDER BY id')->fetchAll(PDO::FETCH_COLUMN));
+        $this->assertSame([1, 2, 3, 11], $this->ids('SELECT id FROM dtb_payment ORDER BY id'));
     }
 
-    public function testPartialRepairCanBeRetriedUntilAllOrdersAreRelinked(): void
+    public function testChangingAvailabilityDefersAllWritesUntilBothMethodsArePresent(): void
     {
         $this->db->exec("INSERT INTO plg_komoju_payments VALUES ('credit_card', 11)");
         $summary = $this->service->repair();
         $this->assertSame(['paypay'], $summary['pending_methods']);
-        $this->assertSame(1, $summary['orders_relinked']);
-        $this->assertSame([11, 2], $this->orderPaymentIds());
+        $this->assertSame(0, $summary['orders_relinked']);
+        $this->assertSame(0, $summary['orphans_deleted']);
+        $this->assertSame([1, 2], $this->orderPaymentIds());
         $this->assertTrue($this->service->hasBackupData());
 
-        $retry = $this->service->repair();
-        $this->assertSame(['paypay'], $retry['pending_methods']);
-        $this->assertSame(0, $retry['orders_relinked']);
-        $this->assertTrue($this->service->hasBackupData());
-
-        // Synchronization later supplies the missing target, without enabling it.
+        // The first replacement disappears in the sync that supplies the second.
+        $this->db->exec('DELETE FROM plg_komoju_payments');
         $this->db->exec('INSERT INTO dtb_payment (id) VALUES (12)');
         $this->db->exec("INSERT INTO plg_komoju_payments VALUES ('paypay', 12)");
+        $retry = $this->service->repair();
+        $this->assertSame(['credit_card'], $retry['pending_methods']);
+        $this->assertSame([1, 2], $this->orderPaymentIds());
+        $this->assertSame([1, 2, 3], $this->ids('SELECT payment_id FROM dtb_payment_option ORDER BY payment_id'));
+        $this->assertTrue($this->service->hasBackupData());
+
+        $this->db->exec("INSERT INTO plg_komoju_payments VALUES ('credit_card', 11)");
         $completed = $this->service->repair();
         $this->assertSame([], $completed['pending_methods']);
-        $this->assertSame(1, $completed['orders_relinked']);
+        $this->assertSame(2, $completed['orders_relinked']);
+        $this->assertSame(3, $completed['orphans_deleted']);
         $this->assertSame([11, 12], $this->orderPaymentIds());
         $this->assertFalse($this->service->hasBackupData());
-        $this->assertSame([11, 12], $this->statement('SELECT id FROM dtb_payment ORDER BY id')->fetchAll(PDO::FETCH_COLUMN));
+        $this->assertSame([11, 12], $this->ids('SELECT id FROM dtb_payment ORDER BY id'));
         $this->assertSame(0, (int)$this->statement('SELECT COUNT(*) FROM dtb_payment WHERE visible <> 0')->fetchColumn());
 
         $this->assertSame(0, $this->service->repair()['orders_relinked']);
         $this->assertSame([11, 12], $this->orderPaymentIds());
     }
 
-    public function testDatabaseFailureDoesNotDiscardRecoveryMappings(): void
+    /** @dataProvider invalidMappings */
+    public function testInvalidMappingDefersRepair(string $sql, array $pending): void
     {
-        $this->db->exec('DROP TABLE dtb_payment_option');
+        $this->supplyReplacements();
+        $this->db->exec($sql);
+        $this->assertSame($pending, $this->service->repair()['pending_methods']);
+        $this->assertSame([1, 2], $this->orderPaymentIds());
+        $this->assertTrue($this->service->hasBackupData());
+    }
+
+    public function invalidMappings(): array
+    {
+        return [
+            'shared backup ID' => ["INSERT INTO plg_komoju_payments_backup VALUES ('legacy', 1)", ['credit_card', 'legacy']],
+            'shared target ID' => ["INSERT INTO plg_komoju_payments VALUES ('legacy', 11)", ['credit_card']],
+            'two targets' => ["INSERT INTO plg_komoju_payments VALUES ('credit_card', 3)", ['credit_card']],
+            'other provider' => ["UPDATE dtb_payment SET method_class = 'Other' WHERE id = 11", ['credit_card']],
+        ];
+    }
+
+    /** @dataProvider failedWrites */
+    public function testFailedWriteRollsBackAndCanBeRetried(string $failure, string $message): void
+    {
+        $this->supplyReplacements();
+        $this->db->exec("CREATE TRIGGER fail_repair BEFORE UPDATE ON dtb_order
+            WHEN EXISTS (SELECT 1 FROM dtb_order WHERE payment_id IN (11, 12))
+            BEGIN SELECT RAISE($failure); END");
         try {
             $this->service->repair();
-            $this->fail('The missing table must fail cleanup, not report a completed repair.');
-        } catch (\PDOException $e) {
-            $this->assertStringContainsString('dtb_payment_option', $e->getMessage());
+            $this->fail('Incomplete relinking should fail.');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString($message, $e->getMessage());
         }
 
-        $this->assertTrue($this->service->hasBackupData());
+        $this->assertFalse($this->db->inTransaction());
         $this->assertSame([1, 2], $this->orderPaymentIds());
+        $this->assertSame([1, 2, 3], $this->ids('SELECT payment_id FROM dtb_payment_option ORDER BY payment_id'));
         $this->assertSame(3, (int)$this->statement('SELECT COUNT(*) FROM plg_komoju_payments_backup')->fetchColumn());
+        $this->db->exec('DROP TRIGGER fail_repair');
+        $this->assertSame(2, $this->service->repair()['orders_relinked']);
+        $this->assertSame([11, 12], $this->orderPaymentIds());
+        $this->assertFalse($this->service->hasBackupData());
+    }
+
+    public function failedWrites(): array
+    {
+        return [
+            'SQL error' => ["ABORT, 'write failed'", 'write failed'],
+            'silent failure' => ['IGNORE', 'order count changed'],
+        ];
+    }
+
+    private function supplyReplacements(): void
+    {
+        $this->db->exec('INSERT INTO dtb_payment (id) VALUES (12)');
+        $this->db->exec("INSERT INTO plg_komoju_payments VALUES ('credit_card', 11), ('paypay', 12)");
     }
 
     private function statement(string $sql, array $params = []): \PDOStatement
@@ -117,6 +174,12 @@ class RepairServiceDatabaseTest extends TestCase
 
     private function orderPaymentIds(): array
     {
-        return $this->statement('SELECT payment_id FROM dtb_order ORDER BY id')->fetchAll(PDO::FETCH_COLUMN);
+        return $this->ids('SELECT payment_id FROM dtb_order ORDER BY id');
+    }
+
+    private function ids(string $sql): array
+    {
+        // PDO SQLite returns integer columns as strings on PHP 7.4.
+        return array_map('intval', $this->statement($sql)->fetchAll(PDO::FETCH_COLUMN));
     }
 }

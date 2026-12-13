@@ -10,6 +10,8 @@ komoju_payment.admin.config.section.webhook: Webhook設定
 komoju_payment.admin.config.section.advanced: ログ・詳細設定
 komoju_payment.admin.config.section.maintenance: メンテナンス
 komoju_payment.admin.config.repair.label: 過去の決済データを修復
+komoju_payment.admin.config.repair.uninstall_blocked: 'KOMOJU：再度アンインストールする前に、プラグイン設定で過去の決済データの修復を完了してください。既存のバックアップは保持されています。'
+komoju_payment.admin.config.sync_failed: '決済方法を更新できませんでした。KOMOJUの認証情報と利用可能な決済方法を確認してください。問題が解消しない場合は、決済方法の紐付けについてサポートにお問い合わせください。'
 komoju_payment.admin.config.repair.hint: アンインストール後に再インストールした場合のみ、バックアップからKOMOJU決済データを復元し、過去の注文を再紐付けします。支払方法の表示は変更されません。通常の更新では不要です。
 komoju_payment.admin.config.repair.detected: 以前のインストールで保存されたKOMOJU決済データが見つかりました。過去のデータの修復は、支払方法の利用再開とは別の操作です。
 komoju_payment.admin.config.repair.banner_action: 過去のデータの修復を確認

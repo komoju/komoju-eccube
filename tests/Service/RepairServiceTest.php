@@ -6,6 +6,7 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Schema\AbstractSchemaManager;
 use Doctrine\ORM\EntityManagerInterface;
 use Eccube\Common\EccubeConfig;
+use Plugin\Komoju42\Service\Method\KomojuPayment;
 use Plugin\Komoju42\Service\RepairService;
 use PHPUnit\Framework\TestCase;
 
@@ -410,8 +411,9 @@ class RepairServiceTest extends TestCase
                     return $rows;
                 }
             }
-            $this->assertSame('SELECT payment_id, name FROM plg_komoju_payments WHERE payment_id IS NOT NULL', $sql);
-            return $state->mappings;
+            return array_map(function ($mapping) {
+                return $mapping + ['method_class' => KomojuPayment::class];
+            }, $state->mappings);
         });
         $this->conn->method('fetchAssociative')->willReturnCallback(function ($sql) use ($state) {
             $this->assertSame('SELECT * FROM plg_komoju_config_backup LIMIT 1', $sql);
@@ -504,7 +506,7 @@ class RepairServiceTest extends TestCase
         $this->assertTrue($service->hasBackupData());
     }
 
-    public function testPartialRepairCanBeRepeatedAndCompletedAfterSync()
+    public function testPendingRepairCanBeRepeatedAndCompletedAfterSync()
     {
         $state = $this->arrangeRepair([
             ['payment_id' => 50, 'name' => 'paypay'],
@@ -517,13 +519,13 @@ class RepairServiceTest extends TestCase
 
         $this->assertSame([
             'orders_restored' => 1,
-            'orders_relinked' => 1,
-            'orphans_deleted' => 1,
+            'orders_relinked' => 0,
+            'orphans_deleted' => 0,
             'config_restored' => true,
             'pending_methods' => ['au_pay', 'linepay'],
         ], $service->repair());
-        $this->assertSame([42 => 75, 43 => 51, 44 => 52, 45 => 53], $state->orders);
-        $this->assertSame([51 => true, 52 => true, 53 => true, 75 => true], $state->payments);
+        $this->assertSame([42 => 50, 43 => 51, 44 => 52, 45 => 53], $state->orders);
+        $this->assertSame([50 => true, 51 => true, 52 => true, 53 => true, 75 => true], $state->payments);
         $this->assertSame($state->payments, $state->options);
         $this->assertSame($backups, $state->backups);
 
@@ -545,8 +547,8 @@ class RepairServiceTest extends TestCase
         $state->config['secret_key'] = 'sk_updated';
         $this->assertSame([
             'orders_restored' => 0,
-            'orders_relinked' => 3,
-            'orphans_deleted' => 3,
+            'orders_relinked' => 4,
+            'orphans_deleted' => 4,
             'config_restored' => false,
             'pending_methods' => [],
         ], $service->repair());
@@ -557,6 +559,32 @@ class RepairServiceTest extends TestCase
         $this->assertCount(1, $state->orderData);
         $this->assertSame([], $state->backups);
         $this->assertFalse($service->hasBackupData());
+    }
+
+    public function testUninstallDoesNotReplacePendingBackups()
+    {
+        $state = $this->arrangeRepair([['payment_id' => 50, 'name' => 'paypay']], [], [42 => 50]);
+        $service = $this->repairService();
+        $backups = $state->backups;
+        $service->repair();
+        try {
+            $service->backupBeforeUninstall();
+            $this->fail('Uninstall must stop while recovery is pending.');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('komoju_payment.admin.config.repair.uninstall_blocked', $e->getMessage());
+        }
+        $this->assertSame($backups, $state->backups);
+    }
+
+    public function testUninstallPropagatesBackupFailure()
+    {
+        $this->sm->method('tablesExist')->willReturnCallback(function ($tables) {
+            return $tables === ['plg_komoju_order'];
+        });
+        $this->sm->method('listTableColumns')->willThrowException(new \RuntimeException('Metadata unavailable'));
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('Metadata unavailable');
+        $this->repairService()->backupBeforeUninstall();
     }
 
     public function testCurrentPaymentWithHistoricalOrdersNeedsNoReplacement()

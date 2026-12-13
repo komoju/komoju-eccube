@@ -44,13 +44,13 @@ class RepairService
     public function backupBeforeUninstall(): void
     {
         $conn = $this->entityManager->getConnection();
-        try {
-            $this->backupTable($conn, 'plg_komoju_order',    self::BACKUP_ORDER_TABLE);
-            $this->backupTable($conn, 'plg_komoju_config',   self::BACKUP_CONFIG_TABLE);
-            $this->backupTable($conn, 'plg_komoju_payments', self::BACKUP_PAYMENTS_TABLE);
-        } catch (\Exception $e) {
-            log_error('KOMOJU: backup failed during uninstall: ' . $e->getMessage());
+        if ($this->hasBackupData()) {
+            throw new \RuntimeException(trans('komoju_payment.admin.config.repair.uninstall_blocked'));
         }
+
+        $this->backupTable($conn, 'plg_komoju_order',    self::BACKUP_ORDER_TABLE);
+        $this->backupTable($conn, 'plg_komoju_config',   self::BACKUP_CONFIG_TABLE);
+        $this->backupTable($conn, 'plg_komoju_payments', self::BACKUP_PAYMENTS_TABLE);
     }
 
     /**
@@ -81,25 +81,33 @@ class RepairService
             'pending_methods' => [],
         ];
 
-        if (!$this->tableExists($conn, self::BACKUP_ORDER_TABLE)
-            && !$this->tableExists($conn, self::BACKUP_CONFIG_TABLE)
-            && !$this->tableExists($conn, self::BACKUP_PAYMENTS_TABLE)) {
+        if (!$this->hasBackupData()) {
             return $summary;
         }
 
         $summary['orders_restored'] = $this->restoreOrderData($conn);
         $summary['config_restored'] = $this->restoreConfigData($conn);
-        list($relinked, $deleted, $pendingMethods) = $this->relinkOrderPayments($conn);
-        $summary['orders_relinked'] = $relinked;
-        $summary['orphans_deleted'] = $deleted;
-        $summary['pending_methods'] = $pendingMethods;
-
-        // Keep every backup until all historical orders have replacements.
-        if (empty($pendingMethods)) {
-            $conn->executeStatement('DROP TABLE IF EXISTS ' . self::BACKUP_ORDER_TABLE);
-            $conn->executeStatement('DROP TABLE IF EXISTS ' . self::BACKUP_CONFIG_TABLE);
-            $conn->executeStatement('DROP TABLE IF EXISTS ' . self::BACKUP_PAYMENTS_TABLE);
+        if ($this->tableExists($conn, self::BACKUP_PAYMENTS_TABLE)) {
+            $conn->beginTransaction();
+            try {
+                [$summary['orders_relinked'], $summary['orphans_deleted'], $summary['pending_methods']] =
+                    $this->relinkOrderPayments($conn);
+                $conn->commit();
+            } catch (\Throwable $e) {
+                if ($conn->isTransactionActive()) {
+                    $conn->rollBack();
+                }
+                throw $e;
+            }
+            if ($summary['pending_methods']) {
+                return $summary;
+            }
         }
+
+        // MySQL DDL implicitly commits. Finish all payment writes first.
+        $conn->executeStatement('DROP TABLE IF EXISTS ' . self::BACKUP_ORDER_TABLE);
+        $conn->executeStatement('DROP TABLE IF EXISTS ' . self::BACKUP_CONFIG_TABLE);
+        $conn->executeStatement('DROP TABLE IF EXISTS ' . self::BACKUP_PAYMENTS_TABLE);
 
         return $summary;
     }
@@ -118,21 +126,12 @@ class RepairService
             return;
         }
 
-        $conn->executeStatement('DROP TABLE IF EXISTS ' . $backupTable);
-
         $columns = $this->getTableColumns($conn, $sourceTable);
-        if (empty($columns)) {
-            return;
-        }
 
         $colDefs = [];
         foreach ($columns as $col) {
-            $type = strtoupper($col['type']);
-            if (preg_match('/INT/', $type)) {
-                $colDefs[] = $col['name'] . ' INTEGER';
-            } else {
-                $colDefs[] = $col['name'] . ' TEXT';
-            }
+            $isInteger = stripos($col->getType()->getName(), 'int') !== false;
+            $colDefs[] = $col->getName() . ($isInteger ? ' INTEGER' : ' TEXT');
         }
 
         $conn->executeStatement(
@@ -144,35 +143,22 @@ class RepairService
     }
 
     /**
-     * Return [['name' => ..., 'type' => ...], ...] for $tableName.
-     *
      * Uses Doctrine SchemaManager rather than raw information_schema / PRAGMA:
      *   - MySQL's information_schema is not auto-scoped to the current DB,
      *     which corrupts backups on shared hosting with multiple DBs.
      *   - Avoids interpolating table names into PRAGMA table_info(...).
-     *
-     * 'type' is a Doctrine type name (integer/smallint/bigint/text/decimal/...);
-     * backupTable() just checks for "INT" substring to pick INTEGER vs TEXT.
      */
     private function getTableColumns(Connection $conn, string $tableName): array
     {
-        try {
-            $sm = method_exists($conn, 'createSchemaManager')
-                ? $conn->createSchemaManager()
-                : $conn->getSchemaManager();
-            $columns = $sm->listTableColumns($tableName);
-        } catch (\Exception $e) {
-            return [];
+        $sm = method_exists($conn, 'createSchemaManager')
+            ? $conn->createSchemaManager()
+            : $conn->getSchemaManager();
+        $columns = $sm->listTableColumns($tableName);
+        if (!$columns) {
+            throw new \RuntimeException('KOMOJU: cannot read columns for ' . $tableName);
         }
 
-        $rows = [];
-        foreach ($columns as $col) {
-            $rows[] = [
-                'name' => $col->getName(),
-                'type' => $col->getType()->getName(),
-            ];
-        }
-        return $rows;
+        return $columns;
     }
 
     // ------------------------------------------------------------------
@@ -197,11 +183,7 @@ class RepairService
             return 0;
         }
 
-        $currentColumns = $this->getCurrentColumnNames($conn, 'plg_komoju_order');
-        if (empty($currentColumns)) {
-            return 0;
-        }
-        $currentColumnSet = array_flip($currentColumns);
+        $currentColumns = $this->getTableColumns($conn, 'plg_komoju_order');
 
         // Assign primary keys explicitly (predictable, contiguous, portable).
         // Doctrine DOES back this column with a sequence on PostgreSQL via
@@ -221,12 +203,7 @@ class RepairService
             }
 
             // Drop columns that no longer exist in the current schema.
-            $filtered = [];
-            foreach ($row as $col => $val) {
-                if (isset($currentColumnSet[$col])) {
-                    $filtered[$col] = $val;
-                }
-            }
+            $filtered = array_intersect_key($row, $currentColumns);
             if (empty($filtered)) {
                 continue;
             }
@@ -267,14 +244,7 @@ class RepairService
 
         unset($backup['id']);
 
-        $currentColumns = $this->getCurrentColumnNames($conn, 'plg_komoju_config');
-        $currentColumnSet = array_flip($currentColumns);
-        $filtered = [];
-        foreach ($backup as $col => $val) {
-            if (isset($currentColumnSet[$col])) {
-                $filtered[$col] = $val;
-            }
-        }
+        $filtered = array_intersect_key($backup, $this->getTableColumns($conn, 'plg_komoju_config'));
         if (empty($filtered)) {
             return false;
         }
@@ -290,87 +260,91 @@ class RepairService
      */
     private function relinkOrderPayments(Connection $conn): array
     {
-        if (!$this->tableExists($conn, self::BACKUP_PAYMENTS_TABLE)) {
-            return [0, 0, []];
-        }
-
         $oldMappings = $conn->fetchAllAssociative(
             'SELECT payment_id, name FROM ' . self::BACKUP_PAYMENTS_TABLE . ' WHERE payment_id IS NOT NULL'
         );
-        if (empty($oldMappings)) {
+        if (!$oldMappings) {
             return [0, 0, []];
         }
 
-        $newMappings = $conn->fetchAllAssociative(
-            'SELECT payment_id, name FROM plg_komoju_payments WHERE payment_id IS NOT NULL'
+        $oldNames = [];
+        foreach ($oldMappings as $row) {
+            $oldNames[$row['payment_id']][$row['name']] = true;
+        }
+        $liveMappings = $conn->fetchAllAssociative(
+            'SELECT kp.payment_id, kp.name, p.method_class FROM plg_komoju_payments kp
+             LEFT JOIN dtb_payment p ON p.id = kp.payment_id WHERE kp.payment_id IS NOT NULL'
         );
-        $newPaymentByName = [];
-        foreach ($newMappings as $row) {
-            $newPaymentByName[$row['name']] = $row['payment_id'];
+        $liveNames = [];
+        $liveIds = [];
+        foreach ($liveMappings as $row) {
+            $liveNames[$row['payment_id']][$row['name']] = true;
+            $liveIds[$row['name']][$row['payment_id']] = $row['method_class'];
+        }
+
+        // Validate both directions before changing any order. A reused ID must
+        // not become the source of a second relink under a different slug.
+        $countOrders = 'SELECT COUNT(*) FROM dtb_order WHERE payment_id = ?';
+        $pending = [];
+        $replacements = [];
+        foreach ($oldNames as $oldId => $names) {
+            $count = (int) $conn->fetchOne($countOrders, [$oldId]);
+            if (!$count) {
+                continue;
+            }
+            $name = array_key_first($names);
+            $targets = $liveIds[$name] ?? [];
+            $newId = array_key_first($targets);
+            if (count($names) !== 1 || count($targets) !== 1
+                || $targets[$newId] !== KomojuPayment::class || count($liveNames[$newId]) !== 1
+                || (isset($liveNames[$oldId]) && $oldId !== $newId)) {
+                $pending += $names;
+            } elseif ($oldId !== $newId) {
+                $replacements[$oldId] = [$newId, $count];
+            }
+        }
+        if ($pending) {
+            $pending = array_keys($pending);
+            sort($pending, SORT_STRING);
+            return [0, 0, $pending];
         }
 
         $relinked = 0;
         $deleted = 0;
-        $pendingMethods = [];
-        foreach ($oldMappings as $oldMapping) {
-            $oldPaymentId = $oldMapping['payment_id'];
-            $methodName = $oldMapping['name'];
-            $newPaymentId = $newPaymentByName[$methodName] ?? null;
-            if ($newPaymentId !== null && $oldPaymentId != $newPaymentId) {
-                $relinked += (int) $conn->executeStatement(
-                    'UPDATE dtb_order SET payment_id = ? WHERE payment_id = ?',
-                    [$newPaymentId, $oldPaymentId]
+        foreach ($oldNames as $oldId => $names) {
+            if (isset($liveNames[$oldId])) {
+                continue;
+            }
+            if (isset($replacements[$oldId])) {
+                [$newId, $expected] = $replacements[$oldId];
+                $updated = (int) $conn->executeStatement(
+                    'UPDATE dtb_order SET payment_id = ? WHERE payment_id = ?', [$newId, $oldId]
                 );
+                if ($updated !== $expected) {
+                    throw new \RuntimeException('KOMOJU: historical order count changed during repair.');
+                }
+                $relinked += $updated;
             }
-
-            // A current payment is not an orphan, even if it is in the backup.
-            if (in_array($oldPaymentId, $newPaymentByName)) {
-                continue;
+            if ($conn->fetchOne($countOrders, [$oldId]) > 0) {
+                throw new \RuntimeException('KOMOJU: historical orders still reference payment ' . $oldId);
             }
-            $orderCount = $conn->fetchOne(
-                'SELECT COUNT(*) FROM dtb_order WHERE payment_id = ?',
-                [$oldPaymentId]
-            );
-            if ($orderCount > 0) {
-                $pendingMethods[$methodName] = true;
-                continue;
-            }
-            $conn->executeStatement('DELETE FROM dtb_payment_option WHERE payment_id = ?', [$oldPaymentId]);
-            $deleted += (int) $conn->executeStatement('DELETE FROM dtb_payment WHERE id = ?', [$oldPaymentId]);
+            $conn->executeStatement('DELETE FROM dtb_payment_option WHERE payment_id = ?', [$oldId]);
+            $deleted += (int) $conn->executeStatement('DELETE FROM dtb_payment WHERE id = ?', [$oldId]);
         }
-        $pendingMethods = array_keys($pendingMethods);
-        sort($pendingMethods, SORT_STRING);
 
-        return [$relinked, $deleted, $pendingMethods];
+        return [$relinked, $deleted, []];
     }
 
     // ------------------------------------------------------------------
     // schema helpers
     // ------------------------------------------------------------------
 
-    private function getCurrentColumnNames(Connection $conn, string $table): array
-    {
-        try {
-            $sm = method_exists($conn, 'createSchemaManager')
-                ? $conn->createSchemaManager()
-                : $conn->getSchemaManager();
-            $columns = $sm->listTableColumns($table);
-            return array_keys($columns);
-        } catch (\Exception $e) {
-            return [];
-        }
-    }
-
     private function tableExists(Connection $conn, string $tableName): bool
     {
-        try {
-            $sm = method_exists($conn, 'createSchemaManager')
-                ? $conn->createSchemaManager()
-                : $conn->getSchemaManager();
-            return $sm->tablesExist([$tableName]);
-        } catch (\Exception $e) {
-            return false;
-        }
+        $sm = method_exists($conn, 'createSchemaManager')
+            ? $conn->createSchemaManager()
+            : $conn->getSchemaManager();
+        return $sm->tablesExist([$tableName]);
     }
 
     /**

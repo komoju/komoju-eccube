@@ -10,6 +10,8 @@ komoju_payment.admin.config.section.webhook: Webhook Configuration
 komoju_payment.admin.config.section.advanced: Logging & Advanced
 komoju_payment.admin.config.section.maintenance: Maintenance
 komoju_payment.admin.config.repair.label: Repair historical payment data
+komoju_payment.admin.config.repair.uninstall_blocked: 'KOMOJU: Complete payment recovery in the plugin settings before uninstalling again. Existing backups have been preserved.'
+komoju_payment.admin.config.sync_failed: 'Payment methods were not updated. Check your credentials and available methods in KOMOJU. If the problem persists, contact support to check your payment mappings.'
 komoju_payment.admin.config.repair.hint: "Only after an uninstall/reinstall: restore backed-up KOMOJU data and re-link historical orders. This does not change payment visibility and is not needed for a normal upgrade."
 komoju_payment.admin.config.repair.detected: "Historical KOMOJU payment data from a previous install was detected. Recovery is separate from resuming checkout methods."
 komoju_payment.admin.config.repair.banner_action: Review historical recovery
