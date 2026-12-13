@@ -87,6 +87,57 @@ class ConfigServiceTest extends TestCase
         $this->assertFalse($this->service->syncPaymentMethods('sk_test'));
     }
 
+    /** @dataProvider invalidSyncResponses */
+    public function testInvalidSyncNeverAppliesEvenTheValidPrefix(array $response): void
+    {
+        $client = $this->createMock(KomojuClient::class);
+        $client->method('getStatusCode')->willReturn(200);
+        $client->method('getPaymentMethods')->willReturn($response);
+        $this->clientFactory->method('create')->willReturn($client);
+        $this->entityManager->expects($this->never())->method('flush');
+        $this->recordWrites();
+        $existing = (new KomojuPay())->setName('credit_card')->setDispName('Original');
+        $this->repositories([KomojuPay::class => ['findBy' => [$existing]]]);
+
+        $this->assertFalse($this->service->syncPaymentMethods('sk'));
+        $this->assertSame('Original', $existing->getDispName());
+        $this->assertSame([], $this->persisted);
+        $this->assertSame([], $this->removed);
+    }
+
+    public function invalidSyncResponses(): array
+    {
+        $card = ['type_slug' => 'credit_card', 'name_en' => 'Updated'];
+        return [
+            'empty envelope' => [['data' => []]],
+            'null envelope' => [['data' => null]],
+            'duplicate slug' => [[$card, $card]],
+            'missing slug' => [['data' => [$card, ['name_en' => 'Unknown']]]],
+            'missing label' => [[$card, ['type_slug' => 'wallet']]],
+            'invalid label' => [[$card, ['type_slug' => 'wallet', 'name_ja' => ['Wallet']]]],
+            'invalid row' => [[$card, null]],
+        ];
+    }
+
+    public function testSyncDoesNotRetireAPaymentSharedWithAnAvailableSlug(): void
+    {
+        $payment = (new Payment())->setId(10)->setVisible(true)->setMethodClass(KomojuPayment::class);
+        $card = (new KomojuPay())->setName('credit_card')->setPayment($payment)->setDispName('Original');
+        $legacy = (new KomojuPay())->setName('legacy_card')->setPayment($payment);
+        $this->repositories([KomojuPay::class => ['findBy' => [$card, $legacy]]]);
+        $client = $this->createMock(KomojuClient::class);
+        $client->method('getStatusCode')->willReturn(200);
+        $client->method('getPaymentMethods')->willReturn([['type_slug' => 'credit_card', 'name_en' => 'Updated']]);
+        $this->clientFactory->method('create')->willReturn($client);
+        $this->entityManager->expects($this->never())->method('flush');
+        $this->entityManager->expects($this->never())->method('remove');
+
+        $this->assertFalse($this->service->syncPaymentMethods('sk'));
+        $this->assertTrue($payment->isVisible());
+        $this->assertSame('Original', $card->getDispName());
+        $this->assertSame($payment, $legacy->getPayment());
+    }
+
     // --- getConfigData ---
 
     public function testGetConfigDataDelegatesToRepo()
@@ -278,6 +329,39 @@ class ConfigServiceTest extends TestCase
             'known and foreign' => [[10, 14]],
             'orphan' => [[15]],
         ];
+    }
+
+    /** @dataProvider ambiguousMappings */
+    public function testAmbiguousPaymentBlocksTheWholeResumeBatch(string $alias, bool $reverse): void
+    {
+        $this->availableMethods();
+        $this->repositories([KomojuConfig::class => ['getConfigByOrder' => ['secret_key' => 'sk_saved']]]);
+        $card = (new Payment())->setId(10)->setVisible(false);
+        $other = (new Payment())->setId(11)->setVisible(false);
+        $pays = [
+            (new KomojuPay())->setPayment($other)->setName('konbini')->setVisibilityBeforeDisable(false),
+            (new KomojuPay())->setPayment($card)->setName('credit_card'),
+            (new KomojuPay())->setPayment($card)->setName($alias),
+        ];
+        $this->entityManager->method('createQueryBuilder')->willReturn(new QueryRecorder([
+            'getResult' => $reverse ? array_reverse($pays) : $pays,
+        ]));
+        $this->connection(0)->method('isTransactionActive')->willReturn(true);
+        $this->entityManager->expects($this->never())->method('flush');
+
+        try {
+            $this->service->resumePaymentMethods([10, 11]);
+            $this->fail('Conflicting slugs cannot be resumed.');
+        } catch (\InvalidArgumentException $e) {
+            $this->assertFalse($card->isVisible());
+            $this->assertFalse($other->isVisible());
+            $this->assertFalse($pays[0]->getVisibilityBeforeDisable());
+        }
+    }
+
+    public function ambiguousMappings(): array
+    {
+        return [['legacy_card', false], ['legacy_card', true], ['konbini', false], ['konbini', true]];
     }
 
     // --- disablePlugin ---
@@ -513,10 +597,10 @@ class ConfigServiceTest extends TestCase
         $dropped = (new KomojuPay())->setName('linepay')->setPayment($droppedPayment);
         $client = $this->createMock(KomojuClient::class);
         $client->method('getStatusCode')->willReturn(200);
-        $client->method('getPaymentMethods')->willReturn(['data' => [
+        $client->method('getPaymentMethods')->willReturn([
             ['type_slug' => 'paypay', 'name_ja' => 'PayPay', 'name_en' => 'PayPay'],
             ['type_slug' => 'konbini', 'name_ja' => '', 'name_en' => 'Konbini'],
-        ]]);
+        ]);
         $this->clientFactory->method('create')->with('sk')->willReturn($client);
         $this->repositories([KomojuPay::class => ['findBy' => [$konbini, $dropped]], PaymentOption::class => ['findBy' => []]]);
         $this->entityManager->method('createQueryBuilder')->willReturn(new QueryRecorder(['getSingleScalarResult' => 7]));

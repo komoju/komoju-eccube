@@ -25,20 +25,54 @@ class ConfigControllerTest extends TestCase
         $this->configService->expects($this->never())->method('syncPaymentMethods');
         $this->configService->expects($this->never())->method('saveConfig');
         $this->entityManager = $this->createMock(EntityManagerInterface::class);
-        $this->controller = $this->getMockBuilder(ConfigController::class)
+        $this->controller = $this->makeController($this->configService);
+    }
+
+    private function makeController(ConfigService $service): ConfigController
+    {
+        $controller = $this->getMockBuilder(ConfigController::class)
             ->setConstructorArgs([
                 $this->entityManager,
-                $this->configService,
+                $service,
                 $this->repairService,
             ])
             ->onlyMethods(['isCsrfTokenValid', 'addSuccess', 'addWarning'])
             ->addMethods(['createForm', 'render'])
             ->getMock();
         foreach (['addSuccess' => 'success', 'addWarning' => 'warning'] as $method => $type) {
-            $this->controller->method($method)->willReturnCallback(function ($message, $namespace) use ($type) {
+            $controller->method($method)->willReturnCallback(function ($message, $namespace) use ($type) {
                 $this->flashes[] = [$type, $message, $namespace];
             });
         }
+        return $controller;
+    }
+
+    /** @dataProvider syncOutcomes */
+    public function testSaveRedirectsWithoutRenderingOrRepeatingSync(bool $synced, array $flashes): void
+    {
+        $service = $this->createMock(ConfigService::class);
+        $service->expects($this->once())->method('saveConfig')->with(['secret_key' => 'new'])->willReturn($synced);
+        $service->expects($this->never())->method('getAvailablePaymentSetup');
+        $controller = $this->makeController($service);
+        $controller->method('createForm')->willReturn(new class {
+            public function handleRequest($request) {}
+            public function isSubmitted() { return true; }
+            public function isValid() { return true; }
+            public function getData() { return ['secret_key' => 'new']; }
+        });
+
+        $response = $controller->index(new Request());
+
+        $this->assertSame('/route/Komoju42_admin_config', $response->getTargetUrl());
+        $this->assertSame($flashes, $this->flashes);
+    }
+
+    public function syncOutcomes(): array
+    {
+        return [
+            [true, []],
+            [false, [['warning', 'komoju_payment.admin.config.sync_failed', 'admin']]],
+        ];
     }
 
     /** @dataProvider availabilityErrors */

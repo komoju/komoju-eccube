@@ -131,9 +131,8 @@ class ConfigServiceDatabaseTest extends TestCase
         $this->assertSame(['id' => 12, 'name' => 'Shop wallet', 'visible' => true, 'has_delivery' => false], $setup['methods'][2]);
     }
 
-    public function testMultipleMappingsAndDeliveriesStillShowEachPaymentOnce(): void
+    public function testMultipleDeliveriesStillShowEachPaymentOnce(): void
     {
-        $this->db->exec("INSERT INTO plg_komoju_payments VALUES ('legacy_card', 10, 1)");
         $this->db->exec('INSERT INTO dtb_payment_option VALUES (10, 2), (10, 3)');
         $this->db->exec('UPDATE dtb_payment SET visible = 1 WHERE id = 10');
 
@@ -186,12 +185,14 @@ class ConfigServiceDatabaseTest extends TestCase
         ];
     }
 
-    public function testFilteredLegacyMappingsDoNotDuplicateChoicesOrChangeSnapshots(): void
+    public function testConflictingMappingsAreNeitherReadyNorOfferedEvenIfOneSlugIsAvailable(): void
     {
         $this->db->exec("INSERT INTO plg_komoju_payments VALUES ('legacy_card', 10, 1)");
+        $this->db->exec('UPDATE dtb_payment SET visible = 1 WHERE id = 10');
         $this->apiResponse = [['type_slug' => 'credit_card']];
         $before = $this->databaseState();
-        $this->assertSame([10], array_column($this->service->getAvailablePaymentSetup()['methods'], 'id'));
+        $this->assertFalse($this->service->getPaymentSetup()['ready']);
+        $this->assertSame(['methods' => [], 'ready' => false], $this->service->getAvailablePaymentSetup());
         $this->assertSame($before, $this->databaseState());
     }
 
@@ -226,6 +227,9 @@ class ConfigServiceDatabaseTest extends TestCase
             'non-array methods' => [['data' => 'invalid'], 200],
             'missing slug' => [[['name' => 'Unknown']], 200],
             'empty slug' => [[['type_slug' => '']], 200],
+            'blank slug' => [[['type_slug' => '  ']], 200],
+            'duplicate slug' => [[['type_slug' => 'credit_card'], ['type_slug' => 'credit_card']], 200],
+            'not a list' => [['error' => ['type_slug' => 'credit_card']], 200],
             'invalid slug type' => [[['type_slug' => []]], 200],
             'partially malformed response' => [[['type_slug' => 'credit_card'], null], 200],
         ];
@@ -290,7 +294,8 @@ class ConfigServiceDatabaseTest extends TestCase
         $after = $this->databaseState();
         $this->assertSame($before['dtb_delivery'], $after['dtb_delivery']);
         $this->assertSame($before['dtb_payment_option'], $after['dtb_payment_option']);
-        $this->assertSame([null, null, 1, 1, null], $this->statement('SELECT visibility_before_disable FROM plg_komoju_payments ORDER BY rowid')->fetchAll(PDO::FETCH_COLUMN));
+        $snapshots = $this->statement('SELECT visibility_before_disable FROM plg_komoju_payments ORDER BY rowid')->fetchAll(PDO::FETCH_COLUMN);
+        $this->assertSame([null, null, 1, 1, null], array_map(fn ($v) => $v === null ? null : (int) $v, $snapshots));
         $this->assertFalse($this->db->inTransaction());
     }
 

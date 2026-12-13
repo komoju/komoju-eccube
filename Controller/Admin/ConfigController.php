@@ -37,8 +37,10 @@ class ConfigController extends AbstractController
         $form = $this->createForm(KomojuConfigType::class, $config_data);
         $form->handleRequest($request);
         if($form->isSubmitted() && $form->isValid()){
-            $config_data = $form->getData();
-            $this->config_service->saveConfig($config_data);
+            if (!$this->config_service->saveConfig($form->getData())) {
+                $this->addWarning(trans('komoju_payment.admin.config.sync_failed'), 'admin');
+            }
+            return $this->redirectToRoute('Komoju42_admin_config');
         }
 
         $komoju_pay_repo = $this->entityManager->getRepository(KomojuPay::class);
@@ -94,7 +96,7 @@ class ConfigController extends AbstractController
         if($result){
             return new JsonResponse(['success' => true, 'message' => 'Payment methods synced successfully.']);
         }
-        return new JsonResponse(['success' => false, 'message' => trans('komoju_payment.admin.config.connect_failed')], 400);
+        return new JsonResponse(['success' => false, 'message' => trans('komoju_payment.admin.config.sync_failed')], 400);
     }
 
     /**

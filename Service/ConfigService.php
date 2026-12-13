@@ -68,7 +68,7 @@ class ConfigService{
         $this->entityManager->flush();
     }
 
-    public function saveConfig($config_data){
+    public function saveConfig($config_data): bool{
         $config_repo = $this->entityManager->getRepository(KomojuConfig::class);
         $config = $config_repo->get();
         if(empty($config)){
@@ -97,39 +97,47 @@ class ConfigService{
         $this->entityManager->persist($config);
         $this->entityManager->flush();
 
-        $this->syncPaymentMethods($config_data['secret_key']);
+        return $this->syncPaymentMethods($config_data['secret_key']);
     }
+
     public function syncPaymentMethods($api_key){
-        if(empty($api_key)){
+        if(!is_string($api_key) || $api_key === ''){
             return false;
         }
-
-        $client = $this->client_factory->create($api_key);
-        $response = $client->getPaymentMethods();
-
-        if($client->getStatusCode() !== 200 || empty($response)){
+        try {
+            $methods = $this->fetchPaymentMethods($api_key);
+        } catch (PaymentAvailabilityException $e) {
             return false;
         }
-
-        $methods = isset($response['data']) ? $response['data'] : $response;
-        if(!is_array($methods)){
+        // Empty availability is valid for recovery, never an instruction to delete everything.
+        if (!$methods) {
             return false;
         }
-
-        $komoju_pay_repo = $this->entityManager->getRepository(KomojuPay::class);
-        $all_existing = $komoju_pay_repo->findBy([]);
+        $names = [];
+        foreach ($methods as $slug => $method) {
+            $name = !empty($method['name_ja']) ? $method['name_ja'] : ($method['name_en'] ?? null);
+            if (!is_string($name) || trim($name) === '') {
+                return false;
+            }
+            $names[$slug] = $name;
+        }
 
         $existing_by_name = [];
-        foreach($all_existing as $pay){
+        $linked = [];
+        foreach ($this->entityManager->getRepository(KomojuPay::class)->findBy([]) as $pay) {
+            $id = $pay->getPaymentId();
+            // Retiring one alias would remove the delivery options of the other.
+            if (isset($existing_by_name[$pay->getName()]) || isset($linked[$id])) {
+                return false;
+            }
+            if ($id !== null) {
+                $linked[$id] = true;
+            }
             $existing_by_name[$pay->getName()] = $pay;
         }
 
-        $api_slugs = [];
         $sort_no = 1;
-        foreach($methods as $method){
-            $slug = $method['type_slug'];
-            $api_slugs[] = $slug;
-            $disp_name = !empty($method['name_ja']) ? $method['name_ja'] : $method['name_en'];
+        foreach($names as $slug => $disp_name){
 
             if(isset($existing_by_name[$slug])){
                 $pay = $existing_by_name[$slug];
@@ -157,7 +165,7 @@ class ConfigService{
         }
 
         foreach($existing_by_name as $name => $pay){
-            if(!in_array($name, $api_slugs)){
+            if(!isset($names[$name])){
                 $Payment = $pay->getPayment();
                 if($Payment){
                     $pay->setPayment(null);
@@ -193,8 +201,14 @@ class ConfigService{
             throw new PaymentAvailabilityException('komoju_payment.admin.config.resume.credentials_required');
         }
 
+        return array_keys($this->fetchPaymentMethods($config['secret_key']));
+    }
+
+    /** @return array<string, array> Validated methods keyed by their unique slug. */
+    private function fetchPaymentMethods(string $apiKey): array
+    {
         try {
-            $client = $this->client_factory->create($config['secret_key']);
+            $client = $this->client_factory->create($apiKey);
             $response = $client->getPaymentMethods();
         } catch (\Exception $e) {
             throw new PaymentAvailabilityException('komoju_payment.admin.config.resume.check_failed', 0, $e);
@@ -206,16 +220,17 @@ class ConfigService{
         if (!is_array($methods)) {
             throw new PaymentAvailabilityException('komoju_payment.admin.config.resume.check_failed');
         }
-        $slugs = [];
-        foreach ($methods as $method) {
-            if (!is_array($method) || !isset($method['type_slug'])
-                || !is_string($method['type_slug']) || $method['type_slug'] === '') {
+        $bySlug = [];
+        foreach ($methods as $index => $method) {
+            $slug = $method['type_slug'] ?? null;
+            if ($index !== count($bySlug) || !is_string($slug) || $slug === ''
+                || trim($slug) !== $slug || isset($bySlug[$slug])) {
                 throw new PaymentAvailabilityException('komoju_payment.admin.config.resume.check_failed');
             }
-            $slugs[$method['type_slug']] = true;
+            $bySlug[$slug] = $method;
         }
 
-        return array_keys($slugs);
+        return $bySlug;
     }
 
     public function getPaymentSetup(?array $availableSlugs = null): array
@@ -229,8 +244,7 @@ class ConfigService{
             $availabilityFilter = ' AND kp.name IN (' . implode(', ', array_fill(0, count($availableSlugs), '?')) . ')';
             $params = array_merge($params, $availableSlugs);
         }
-        // EXISTS keeps one row per payment, even with several delivery assignments
-        // or legacy mappings, without loading a collection for every method.
+        // A delivery may repeat, but checkout cannot choose between conflicting slugs.
         $rows = $this->entityManager->getConnection()->fetchAllAssociative(
             'SELECT p.id, p.payment_method AS name,
                     CASE WHEN p.visible = true THEN 1 ELSE 0 END AS visible,
@@ -241,7 +255,14 @@ class ConfigService{
                     ) THEN 1 ELSE 0 END AS has_delivery
              FROM dtb_payment p
              WHERE p.method_class = ?
-               AND EXISTS (SELECT 1 FROM plg_komoju_payments kp WHERE kp.payment_id = p.id' . $availabilityFilter . ')
+               AND EXISTS (
+                   SELECT 1 FROM plg_komoju_payments kp
+                   WHERE kp.payment_id = p.id' . $availabilityFilter . '
+                     AND NOT EXISTS (
+                         SELECT 1 FROM plg_komoju_payments other
+                         WHERE other.payment_id = p.id AND other.name <> kp.name
+                     )
+               )
              ORDER BY p.sort_no DESC, p.id ASC',
             $params
         );
@@ -297,9 +318,12 @@ class ConfigService{
 
             $foundIds = [];
             foreach ($pays as $pay) {
-                if (isset($available[$pay->getName()])) {
-                    $foundIds[$pay->getPayment()->getId()] = true;
+                $id = $pay->getPayment()->getId();
+                $slug = $pay->getName();
+                if (!isset($available[$slug]) || (isset($foundIds[$id]) && $foundIds[$id] !== $slug)) {
+                    throw new \InvalidArgumentException('Unavailable or ambiguous KOMOJU payment method.');
                 }
+                $foundIds[$id] = $slug;
             }
             if (count($foundIds) !== count($selectedIds)) {
                 throw new \InvalidArgumentException('The selection contains an unavailable KOMOJU payment method.');
