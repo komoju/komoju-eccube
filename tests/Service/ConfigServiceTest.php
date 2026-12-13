@@ -257,7 +257,7 @@ class ConfigServiceTest extends TestCase
         $setup = ['methods' => [
             ['id' => 10, 'name' => 'Shop card', 'visible' => true, 'has_delivery' => true],
             ['id' => 11, 'name' => 'Shop konbini', 'visible' => true, 'has_delivery' => false],
-        ], 'ready' => true];
+        ], 'ready' => true, 'show_resume' => false];
         $this->entityManager->method('createQueryBuilder')->willReturn(new QueryRecorder(['getResult' => [$card, $konbini]]));
         $connection = $this->connection(0);
         $connection->method('fetchAllAssociative')->willReturn($setup['methods']);

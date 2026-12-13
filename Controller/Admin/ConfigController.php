@@ -52,8 +52,8 @@ class ConfigController extends AbstractController
         try {
             $paymentSetup = $this->config_service->getAvailablePaymentSetup();
         } catch (PaymentAvailabilityException $e) {
-            $paymentSetup = $this->config_service->getPaymentSetup();
-            $paymentSetup['methods'] = [];
+            $ready = $this->config_service->getPaymentSetup()['ready'];
+            $paymentSetup = ['methods' => [], 'ready' => $ready, 'show_resume' => !$ready];
             $resumeError = $e->getMessage();
         }
 

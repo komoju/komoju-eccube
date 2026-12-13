@@ -104,14 +104,14 @@ class ConfigControllerTest extends TestCase
 
         $response = $this->controller->index(new Request());
 
-        $this->assertSame(['methods' => [], 'ready' => true], $response->getData()['payment_setup']);
+        $this->assertSame(['methods' => [], 'ready' => true, 'show_resume' => false], $response->getData()['payment_setup']);
         $this->assertSame($message, $response->getData()['resume_error']);
     }
 
     public function testSettingsPageUsesVerifiedChoices(): void
     {
         $this->prepareSettingsPage();
-        $setup = ['methods' => [['id' => 11, 'name' => 'Shop card', 'visible' => false, 'has_delivery' => true]], 'ready' => false];
+        $setup = ['methods' => [['id' => 11, 'name' => 'Shop card', 'visible' => false, 'has_delivery' => true]], 'ready' => false, 'show_resume' => true];
         $this->configService->method('getAvailablePaymentSetup')->willReturn($setup);
 
         $response = $this->controller->index(new Request());
