@@ -31,6 +31,15 @@ class KomojuPayRepository extends AbstractRepository{
         return $arr;
     }
     public function findByPayment(Payment $payment): ?KomojuPay{
-        return $this->findOneBy(['Payment' => $payment]);
+        // Legacy duplicates are safe only when every row names the same method.
+        $match = null;
+        foreach($this->findBy(['Payment' => $payment]) as $method){
+            $slug = $method->getName();
+            if(trim((string)$slug) === '' || ($match && $match->getName() !== $slug)){
+                return null;
+            }
+            $match = $method;
+        }
+        return $match;
     }
 }
