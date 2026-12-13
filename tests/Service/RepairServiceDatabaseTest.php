@@ -112,7 +112,12 @@ class RepairServiceDatabaseTest extends TestCase
     {
         $this->supplyReplacements();
         $this->db->exec($sql);
-        $this->assertSame($pending, $this->service->repair()['pending_methods']);
+        $summary = $this->service->repair();
+        $this->assertSame($pending, $summary['pending_methods']);
+        $this->assertSame(0, $summary['orders_relinked']);
+        $this->assertSame(0, $summary['orphans_deleted']);
+        $this->assertSame([1, 2, 3, 11, 12], $this->ids('SELECT id FROM dtb_payment ORDER BY id'));
+        $this->assertSame([1, 2, 3], $this->ids('SELECT payment_id FROM dtb_payment_option ORDER BY payment_id'));
         $this->assertSame([1, 2], $this->orderPaymentIds());
         $this->assertTrue($this->service->hasBackupData());
     }
@@ -124,7 +129,29 @@ class RepairServiceDatabaseTest extends TestCase
             'shared target ID' => ["INSERT INTO plg_komoju_payments VALUES ('legacy', 11)", ['credit_card']],
             'two targets' => ["INSERT INTO plg_komoju_payments VALUES ('credit_card', 3)", ['credit_card']],
             'other provider' => ["UPDATE dtb_payment SET method_class = 'Other' WHERE id = 11", ['credit_card']],
+            'foreign source after valid source' => ["UPDATE dtb_payment SET method_class = 'Other' WHERE id = 2", ['paypay']],
+            'foreign source without orders' => ["UPDATE dtb_payment SET method_class = 'Other' WHERE id = 3", ['unused']],
+            'source with null provider' => ['UPDATE dtb_payment SET method_class = NULL WHERE id = 1', ['credit_card']],
+            'foreign target without orders' => ["UPDATE plg_komoju_payments SET payment_id = 2 WHERE name = 'paypay';
+                UPDATE dtb_payment SET method_class = 'Other' WHERE id = 12;
+                INSERT INTO plg_komoju_payments VALUES ('unused', 12)", ['unused']],
+            'shared unused source' => ["INSERT INTO plg_komoju_payments_backup VALUES ('legacy', 3)", ['legacy', 'unused']],
         ];
+    }
+
+    public function testMissingHistoricalPaymentCanStillBeReplaced(): void
+    {
+        $this->supplyReplacements();
+        $this->db->exec('PRAGMA foreign_keys = OFF');
+        $this->db->exec('DELETE FROM dtb_payment WHERE id = 2');
+        $this->db->exec('PRAGMA foreign_keys = ON');
+
+        $summary = $this->service->repair();
+        $this->assertSame([], $summary['pending_methods']);
+        $this->assertSame(2, $summary['orders_relinked']);
+        $this->assertSame(2, $summary['orphans_deleted']);
+        $this->assertSame([11, 12], $this->orderPaymentIds());
+        $this->assertFalse($this->service->hasBackupData());
     }
 
     /** @dataProvider failedWrites */

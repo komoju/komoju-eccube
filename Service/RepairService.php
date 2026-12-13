@@ -261,14 +261,22 @@ class RepairService
     private function relinkOrderPayments(Connection $conn): array
     {
         $oldMappings = $conn->fetchAllAssociative(
-            'SELECT payment_id, name FROM ' . self::BACKUP_PAYMENTS_TABLE . ' WHERE payment_id IS NOT NULL'
+            'SELECT b.payment_id, b.name, p.id AS source_id, p.method_class
+             FROM ' . self::BACKUP_PAYMENTS_TABLE . ' b
+             LEFT JOIN dtb_payment p ON p.id = b.payment_id WHERE b.payment_id IS NOT NULL'
         );
         if (!$oldMappings) {
             return [0, 0, []];
         }
 
+        $pending = [];
         $oldNames = [];
         foreach ($oldMappings as $row) {
+            // A missing historical payment can be replaced. A reused ID belongs
+            // to its current provider, even if it only has delivery options.
+            if ($row['source_id'] !== null && $row['method_class'] !== KomojuPayment::class) {
+                $pending[$row['name']] = true;
+            }
             $oldNames[$row['payment_id']][$row['name']] = true;
         }
         $liveMappings = $conn->fetchAllAssociative(
@@ -285,21 +293,20 @@ class RepairService
         // Validate both directions before changing any order. A reused ID must
         // not become the source of a second relink under a different slug.
         $countOrders = 'SELECT COUNT(*) FROM dtb_order WHERE payment_id = ?';
-        $pending = [];
         $replacements = [];
         foreach ($oldNames as $oldId => $names) {
             $count = (int) $conn->fetchOne($countOrders, [$oldId]);
-            if (!$count) {
-                continue;
-            }
             $name = array_key_first($names);
             $targets = $liveIds[$name] ?? [];
+            if (count($names) === 1 && !$count && !$targets) {
+                continue;
+            }
             $newId = array_key_first($targets);
             if (count($names) !== 1 || count($targets) !== 1
                 || $targets[$newId] !== KomojuPayment::class || count($liveNames[$newId]) !== 1
                 || (isset($liveNames[$oldId]) && $oldId !== $newId)) {
                 $pending += $names;
-            } elseif ($oldId !== $newId) {
+            } elseif ($count && $oldId !== $newId) {
                 $replacements[$oldId] = [$newId, $count];
             }
         }

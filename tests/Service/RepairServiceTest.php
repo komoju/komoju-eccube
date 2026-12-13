@@ -408,6 +408,15 @@ class RepairServiceTest extends TestCase
         $this->conn->method('fetchAllAssociative')->willReturnCallback(function ($sql) use ($state) {
             foreach ($state->backups as $table => $rows) {
                 if (strpos($sql, $table) !== false) {
+                    if ($table === RepairService::BACKUP_PAYMENTS_TABLE) {
+                        return array_map(function ($row) use ($state) {
+                            $id = $row['payment_id'];
+                            return $row + [
+                                'source_id' => isset($state->payments[$id]) ? $id : null,
+                                'method_class' => isset($state->payments[$id]) ? KomojuPayment::class : null,
+                            ];
+                        }, $rows);
+                    }
                     return $rows;
                 }
             }

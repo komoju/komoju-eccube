@@ -56,7 +56,7 @@ class ConfigService{
         }
         foreach($this->entityManager->getRepository(KomojuPay::class)->findBy([]) as $pay){
             $id = $pay->getPaymentId();
-            if(isset($visibility[$id]) && $pay->getVisibilityBeforeDisable() === null){
+            if($id !== null && isset($visibility[$id]) && $pay->getVisibilityBeforeDisable() === null){
                 $pay->setVisibilityBeforeDisable($visibility[$id]);
                 $this->entityManager->persist($pay);
             }
@@ -126,8 +126,12 @@ class ConfigService{
         $linked = [];
         foreach ($this->entityManager->getRepository(KomojuPay::class)->findBy([]) as $pay) {
             $id = $pay->getPaymentId();
+            $payment = $pay->getPayment();
+            if ($payment && $payment->getMethodClass() !== KomojuPayment::class) {
+                return false;
+            }
             // Retiring one alias would remove the delivery options of the other.
-            if (isset($existing_by_name[$pay->getName()]) || isset($linked[$id])) {
+            if (isset($existing_by_name[$pay->getName()]) || ($id !== null && isset($linked[$id]))) {
                 return false;
             }
             if ($id !== null) {
@@ -409,95 +413,21 @@ class ConfigService{
         }
     }
 
-    private function getLinkedPaymentIds(){
-        $linked = [];
-        foreach($this->entityManager->getRepository(KomojuPay::class)->findBy([]) as $kp){
-            if($kp->getPayment()){
-                $linked[$kp->getPayment()->getId()] = true;
-            }
-        }
-        return $linked;
-    }
-
     protected function cleanupOrphanedPayments(){
-        $paymentRepository = $this->entityManager->getRepository(Payment::class);
-        $linkedPaymentIds = $this->getLinkedPaymentIds();
-
-        // Build reverse lookup: Payment ID → KomojuPay.name (stable slug)
-        $slugByPaymentId = [];
-        foreach($this->entityManager->getRepository(KomojuPay::class)->findBy([]) as $kp){
-            if($kp->getPayment()){
-                $slugByPaymentId[$kp->getPayment()->getId()] = $kp->getName();
+        $linked = [];
+        foreach ($this->entityManager->getRepository(KomojuPay::class)->findBy([]) as $pay) {
+            if ($pay->getPaymentId() !== null) {
+                $linked[$pay->getPaymentId()] = true;
             }
         }
 
-        // Categorize all KOMOJU payments as active or orphaned (scalars only)
-        $activeIdBySlug = [];
-        $orphans = [];
-        foreach($paymentRepository->findBy(['method_class' => KomojuPayment::class]) as $Payment){
-            $slug = isset($slugByPaymentId[$Payment->getId()]) ? $slugByPaymentId[$Payment->getId()] : $Payment->getMethod();
-            if(isset($linkedPaymentIds[$Payment->getId()])){
-                $activeIdBySlug[$slug] = $Payment->getId();
-            }else{
-                $orphans[] = ['id' => $Payment->getId(), 'slug' => $slug];
-            }
-        }
-
-        // Phase 1: Migrate orphans that have an active equivalent (pure DQL, no entity state).
-        //
-        // NOTE: do NOT wrap each orphan in beginTransaction()/commit()/rollBack().
-        // EC-CUBE's PluginService already opens an outer transaction around the
-        // enable/disable/save flows that call this method, so a nested
-        // beginTransaction() in DBAL just increments a refcount without issuing
-        // a real SAVEPOINT. On PostgreSQL, if any inner query fails the outer
-        // transaction is left in an aborted state and a subsequent rollBack()
-        // here only decrements the counter — every later query in the request,
-        // including EC-CUBE's own PluginRepository::findAllEnabled() inside
-        // regenerateProxy(), then fails with SQLSTATE 25P02. We let exceptions
-        // bubble up so the outer transaction can be rolled back cleanly by the
-        // caller.
-        foreach($orphans as $orphan){
-            $activeId = isset($activeIdBySlug[$orphan['slug']]) ? $activeIdBySlug[$orphan['slug']] : null;
-            if(!$activeId){
-                continue;
-            }
-            $this->entityManager->getConnection()->executeStatement(
-                'UPDATE dtb_order SET payment_id = ? WHERE payment_id = ?',
-                [$activeId, $orphan['id']]
-            );
-            $Payment = $paymentRepository->find($orphan['id']);
-            if($Payment){
-                $this->retirePayment($Payment);
-            }
-        }
-        $this->entityManager->flush();
-
-        // Phase 2: Handle remaining orphans (no active equivalent) using DQL
-        // Re-query linked IDs from DB to get fresh state after Phase 1 DQL deletes
-        $linkedIds = $this->entityManager->createQueryBuilder()
-            ->select('IDENTITY(kp.Payment)')
-            ->from(KomojuPay::class, 'kp')
-            ->where('kp.Payment IS NOT NULL')
-            ->getQuery()
-            ->getSingleColumnResult();
-        $linkedIdSet = array_flip($linkedIds);
-
-        $remainingPayments = $this->entityManager->createQueryBuilder()
-            ->select('p.id')
-            ->from(Payment::class, 'p')
-            ->where('p.method_class = :mc')
-            ->setParameter('mc', KomojuPayment::class)
-            ->getQuery()
-            ->getArrayResult();
-
-        foreach($remainingPayments as $row){
-            $pid = $row['id'];
-            if(isset($linkedIdSet[$pid])){
-                continue;
-            }
-            $Payment = $paymentRepository->find($pid);
-            if($Payment){
-                $this->retirePayment($Payment);
+        // A shop-editable display name cannot establish a historical slug.
+        // Leave orders on the retired payment until repair has a backup mapping.
+        $payments = $this->entityManager->getRepository(Payment::class)
+            ->findBy(['method_class' => KomojuPayment::class]);
+        foreach ($payments as $payment) {
+            if (!isset($linked[$payment->getId()]) && $payment->getMethodClass() === KomojuPayment::class) {
+                $this->retirePayment($payment);
             }
         }
         $this->entityManager->flush();

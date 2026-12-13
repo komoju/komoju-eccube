@@ -138,6 +138,37 @@ class ConfigServiceTest extends TestCase
         $this->assertSame($payment, $legacy->getPayment());
     }
 
+    /** @dataProvider foreignMappings */
+    public function testForeignMappingBlocksTheEntireSync(string $slug): void
+    {
+        $card = (new KomojuPay())->setName('credit_card')->setDispName('Original')
+            ->setPayment((new Payment())->setId(10)->setMethodClass(KomojuPayment::class));
+        $foreign = (new Payment())->setId(11)->setVisible(true)->setMethodClass('Other');
+        $mapping = (new KomojuPay())->setName($slug)->setPayment($foreign);
+        $this->repositories([KomojuPay::class => ['findBy' => [$card, $mapping]]]);
+        $client = $this->createMock(KomojuClient::class);
+        $client->method('getStatusCode')->willReturn(200);
+        $client->method('getPaymentMethods')->willReturn([
+            ['type_slug' => 'credit_card', 'name_en' => 'Updated'],
+            ['type_slug' => 'paypay', 'name_en' => 'PayPay'],
+        ]);
+        $this->clientFactory->method('create')->willReturn($client);
+        $this->entityManager->expects($this->never())->method('flush');
+        $this->recordWrites();
+
+        $this->assertFalse($this->service->syncPaymentMethods('sk'));
+        $this->assertSame([], $this->persisted);
+        $this->assertSame([], $this->removed);
+        $this->assertSame('Original', $card->getDispName());
+        $this->assertSame($foreign, $mapping->getPayment());
+        $this->assertTrue($foreign->isVisible());
+    }
+
+    public function foreignMappings(): array
+    {
+        return ['still offered' => ['paypay'], 'being retired' => ['legacy']];
+    }
+
     // --- getConfigData ---
 
     public function testGetConfigDataDelegatesToRepo()
@@ -593,7 +624,7 @@ class ConfigServiceTest extends TestCase
     public function testSyncRenamesReordersAddsDisabledMethodsAndRetiresDroppedOnes()
     {
         $konbini = (new KomojuPay())->setName('konbini')->setDispName('旧名')->setSortNo(5);
-        $droppedPayment = (new Payment())->setId(9)->setVisible(true);
+        $droppedPayment = (new Payment())->setId(9)->setVisible(true)->setMethodClass(KomojuPayment::class);
         $dropped = (new KomojuPay())->setName('linepay')->setPayment($droppedPayment);
         $client = $this->createMock(KomojuClient::class);
         $client->method('getStatusCode')->willReturn(200);
@@ -645,8 +676,8 @@ class ConfigServiceTest extends TestCase
 
     public function testSyncPreservesShopChoicesAndAddsOnlyHiddenUnassignedMethods()
     {
-        $cardPayment = (new Payment())->setId(10)->setMethod('Shop card')->setVisible(true)->setSortNo(8);
-        $hiddenPayment = (new Payment())->setId(11)->setMethod('Shop konbini')->setVisible(false);
+        $cardPayment = (new Payment())->setId(10)->setMethodClass(KomojuPayment::class)->setMethod('Shop card')->setVisible(true)->setSortNo(8);
+        $hiddenPayment = (new Payment())->setId(11)->setMethodClass(KomojuPayment::class)->setMethod('Shop konbini')->setVisible(false);
         $methods = [
             (new KomojuPay())->setId(1)->setName('credit_card')->setEnabled(false)->setPayment($cardPayment),
             (new KomojuPay())->setId(2)->setName('konbini')->setEnabled(true)->setPayment($hiddenPayment),
@@ -707,26 +738,27 @@ class ConfigServiceTest extends TestCase
         $this->assertSame('Shop card', $payment->getMethod());
     }
 
-    public function testOrphanedDuplicateHandsItsOrdersToTheActivePaymentAndStraysAreRetired()
+    public function testOrphanDisplayNameMatchingAnActiveSlugDoesNotMoveOrders()
     {
-        $active = new Payment();
-        $payments = [10 => $active->setId(10), 20 => (new Payment())->setId(20)->setMethod('konbini'), 30 => (new Payment())->setId(30)->setMethod('bit_cash')];
+        $active = (new Payment())->setId(10)->setMethodClass(KomojuPayment::class)->setVisible(true);
+        $historical = (new Payment())->setId(20)->setMethodClass(KomojuPayment::class)->setMethod('konbini')->setVisible(true);
+        $unused = (new Payment())->setId(30)->setMethodClass(KomojuPayment::class);
         $this->repositories([
             KomojuPay::class => ['findBy' => [(new KomojuPay())->setName('konbini')->setPayment($active)]],
-            Payment::class => ['findBy' => array_values($payments), 'find' => fn ($id) => $payments[$id]],
+            Payment::class => ['findBy' => [$active, $historical, $unused]],
             PaymentOption::class => ['findBy' => []],
         ]);
-        $this->connection(0)->expects($this->once())->method('executeStatement')
-            ->with('UPDATE dtb_order SET payment_id = ? WHERE payment_id = ?', [10, 20]);
-        // The second pass re-reads the database, where the migrated duplicate is already gone.
-        $this->entityManager->method('createQueryBuilder')->willReturn(new QueryRecorder([
-            'getSingleColumnResult' => [10], 'getArrayResult' => [['id' => 10], ['id' => 30]],
-        ]));
+        $connection = $this->createMock(\Doctrine\DBAL\Connection::class);
+        $connection->method('fetchOne')->willReturnCallback(fn ($sql, $params) => $params[0] === 20 ? 1 : 0);
+        $connection->expects($this->never())->method('executeStatement');
+        $this->entityManager->method('getConnection')->willReturn($connection);
         $this->recordWrites();
 
         $this->service()->cleanup();
 
-        $this->assertSame([$payments[20], $payments[30]], $this->removed);
+        $this->assertTrue($active->isVisible());
+        $this->assertFalse($historical->isVisible());
+        $this->assertSame([$unused], $this->removed);
     }
 
     private $persisted = [];
