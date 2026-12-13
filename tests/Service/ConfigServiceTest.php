@@ -284,8 +284,8 @@ class ConfigServiceTest extends TestCase
 
     public function testDisableAndEnableRestoreShopVisibilityWithoutChangingDeliveryChoices()
     {
-        $visible = (new Payment())->setId(1)->setVisible(true)->setMethod('Shop card name');
-        $hidden = (new Payment())->setId(2)->setVisible(false);
+        $visible = (new Payment())->setId(1)->setMethodClass(KomojuPayment::class)->setVisible(true)->setMethod('Shop card name');
+        $hidden = (new Payment())->setId(2)->setMethodClass(KomojuPayment::class)->setVisible(false);
         $orphan = (new Payment())->setId(3)->setVisible(true);
         $card = (new KomojuPay())->setName('credit_card')->setEnabled(false)->setPayment($visible);
         $konbini = (new KomojuPay())->setName('konbini')->setEnabled(true)->setPayment($hidden);
@@ -326,6 +326,26 @@ class ConfigServiceTest extends TestCase
             $this->assertFalse($visible->isVisible());
             $this->assertTrue($hidden->isVisible());
         }
+    }
+
+    public function testLifecycleIgnoresForeignPaymentAndDiscardsStaleSnapshot(): void
+    {
+        $foreign = (new Payment())->setId(10)->setMethodClass('OtherProvider')->setVisible(true);
+        $mapping = (new KomojuPay())->setPayment($foreign);
+        $this->repositories([
+            KomojuPay::class => ['findBy' => [$mapping]],
+            Payment::class => ['findBy' => []],
+            MailTemplate::class => ['findOneBy' => new MailTemplate()],
+        ]);
+        $this->service->disablePlugin();
+        $this->assertTrue($foreign->isVisible());
+        $this->assertNull($mapping->getVisibilityBeforeDisable());
+
+        $mapping->setVisibilityBeforeDisable(true);
+        $foreign->setVisible(false);
+        $this->service->enablePlugin();
+        $this->assertFalse($foreign->isVisible());
+        $this->assertNull($mapping->getVisibilityBeforeDisable());
     }
 
     public function testDisablePluginNoPayments()
@@ -433,7 +453,7 @@ class ConfigServiceTest extends TestCase
 
     public function testKeepingSameMappingPreservesPendingVisibility()
     {
-        $payment = (new Payment())->setId(1)->setVisible(true);
+        $payment = (new Payment())->setId(1)->setMethodClass(KomojuPayment::class)->setVisible(true);
         $method = (new KomojuPay())->setPayment($payment);
         $this->repositories([
             KomojuPay::class => ['findBy' => [$method]],

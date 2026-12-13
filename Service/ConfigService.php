@@ -35,7 +35,8 @@ class ConfigService{
             if($visible === null){
                 continue;
             }
-            if($Payment = $pay->getPayment()){
+            $Payment = $pay->getPayment();
+            if($Payment && $Payment->getMethodClass() === KomojuPayment::class){
                 $Payment->setVisible($visible);
                 $this->entityManager->persist($Payment);
             }
@@ -46,15 +47,20 @@ class ConfigService{
     }
 
     public function disablePlugin(){
-        // EC-CUBE owns visibility; remember it before temporarily hiding payments.
+        // Snapshot only the payments we are about to hide, including false values.
+        $paymentRepository = $this->entityManager->getRepository(Payment::class);
+        $payments = $paymentRepository->findBy(['method_class' => KomojuPayment::class]);
+        $visibility = [];
+        foreach($payments as $Payment){
+            $visibility[$Payment->getId()] = $Payment->isVisible();
+        }
         foreach($this->entityManager->getRepository(KomojuPay::class)->findBy([]) as $pay){
-            if(($Payment = $pay->getPayment()) && $pay->getVisibilityBeforeDisable() === null){
-                $pay->setVisibilityBeforeDisable($Payment->isVisible());
+            $id = $pay->getPaymentId();
+            if(isset($visibility[$id]) && $pay->getVisibilityBeforeDisable() === null){
+                $pay->setVisibilityBeforeDisable($visibility[$id]);
                 $this->entityManager->persist($pay);
             }
         }
-        $paymentRepository = $this->entityManager->getRepository(Payment::class);
-        $payments = $paymentRepository->findBy(['method_class' => KomojuPayment::class]);
         foreach($payments as $Payment){
             $Payment->setVisible(false);
             $this->entityManager->persist($Payment);
