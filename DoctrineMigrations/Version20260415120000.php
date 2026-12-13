@@ -2,6 +2,7 @@
 
 namespace Plugin\Komoju42\DoctrineMigrations;
 
+use Doctrine\DBAL\Platforms\AbstractMySQLPlatform;
 use Doctrine\DBAL\Schema\Schema;
 use Doctrine\Migrations\AbstractMigration;
 
@@ -14,6 +15,12 @@ use Doctrine\Migrations\AbstractMigration;
  */
 final class Version20260415120000 extends AbstractMigration
 {
+    public function isTransactional(): bool
+    {
+        // MySQL implicitly commits DROP TABLE, leaving DBAL's nesting level stale.
+        return !($this->connection->getDatabasePlatform() instanceof AbstractMySQLPlatform);
+    }
+
     public function up(Schema $schema) : void
     {
         // The old table may not exist on fresh installs
@@ -31,15 +38,20 @@ final class Version20260415120000 extends AbstractMigration
         // works on SQLite, MySQL, and PostgreSQL without branching.
         $this->addSql(
             'INSERT INTO plg_komoju_payments '
-            . 'SELECT * FROM plg_komoju_multi_pays src '
+            . '(id, name, sort_no, disp_name, enabled, payment_id) '
+            . 'SELECT src.id, src.name, src.sort_no, src.disp_name, src.enabled, src.payment_id '
+            . 'FROM plg_komoju_multi_pays src '
             . 'WHERE NOT EXISTS ('
             . '    SELECT 1 FROM plg_komoju_payments dst WHERE dst.id = src.id'
             . ')'
         );
-        $this->addSql('DROP TABLE plg_komoju_multi_pays');
 
         // Update payment method_class from renamed KomojuMultiPay to KomojuPayment
-        $this->addSql("UPDATE dtb_payment SET method_class = 'Plugin\\Komoju42\\Service\\Method\\KomojuPayment' WHERE method_class = 'Plugin\\Komoju42\\Service\\Method\\KomojuMultiPay'");
+        $this->addSql('UPDATE dtb_payment SET method_class = ? WHERE method_class = ?', [
+            'Plugin\Komoju42\Service\Method\KomojuPayment',
+            'Plugin\Komoju42\Service\Method\KomojuMultiPay',
+        ]);
+        $this->addSql('DROP TABLE plg_komoju_multi_pays');
     }
 
     public function down(Schema $schema) : void

@@ -259,5 +259,6 @@ jobs:
           "$PHP_BIN" bin/console cache:clear --no-warmup
           "$PHP_BIN" bin/console eccube:plugin:enable --code=Komoju42
           "$PHP_BIN" bin/console cache:warmup
+          "$PHP_BIN" "$PLUGIN_DIR/tests/integration/legacy_payment_migration.php"
           "$PHP_BIN" "$PLUGIN_DIR/tests/integration/order_confirmation.php"
           INSTALL
