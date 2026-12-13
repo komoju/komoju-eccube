@@ -82,7 +82,7 @@ class SessionReturnControllerTest extends TestCase
             $this->cartService,
             $this->clientFactory,
             $this->mailService,
-            new \Plugin\Komoju42\Service\PendingReservationService($this->em, $this->purchaseFlow,
+            new \Plugin\Komoju42\Service\PendingReservationService($this->em, fn () => $this->purchaseFlow,
                 $this->createMock(\Eccube\Service\PurchaseFlow\Processor\PointProcessor::class),
                 $this->createMock(\Eccube\Service\PurchaseFlow\Processor\StockReduceProcessor::class),
                 $this->logService, $this->configService, $this->clientFactory)

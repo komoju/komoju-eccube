@@ -23,7 +23,8 @@ class PendingReservationService
     const DEAD_PAYMENT_STATUSES = ['failed', 'cancelled', 'expired'];
 
     protected $entityManager;
-    protected $purchase_flow;
+    /** @var \Closure(): PurchaseFlow */
+    private $shoppingPurchaseFlowFactory;
     protected $point_processor;
     protected $stock_reduce_processor;
     protected $log_service;
@@ -32,7 +33,7 @@ class PendingReservationService
 
     public function __construct(
         EntityManagerInterface $entityManager,
-        PurchaseFlow $shoppingPurchaseFlow,
+        \Closure $shoppingPurchaseFlowFactory,
         PointProcessor $pointProcessor,
         StockReduceProcessor $stockReduceProcessor,
         LogService $logService,
@@ -40,7 +41,7 @@ class PendingReservationService
         KomojuClientFactory $clientFactory
     ){
         $this->entityManager = $entityManager;
-        $this->purchase_flow = $shoppingPurchaseFlow;
+        $this->shoppingPurchaseFlowFactory = $shoppingPurchaseFlowFactory;
         $this->point_processor = $pointProcessor;
         $this->stock_reduce_processor = $stockReduceProcessor;
         $this->log_service = $logService;
@@ -124,7 +125,8 @@ class PendingReservationService
     public function reopenForCheckout(KomojuOrder $attempt, $Order): bool
     {
         return $this->release($attempt, $Order, OrderStatus::PROCESSING, function () use ($Order) {
-            $this->purchase_flow->rollback($Order, new PurchaseContext());
+            // Some shopping validators require a customer session even during construction.
+            ($this->shoppingPurchaseFlowFactory)()->rollback($Order, new PurchaseContext());
         });
     }
 

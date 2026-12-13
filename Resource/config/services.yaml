@@ -4,6 +4,9 @@ services:
         autoconfigure: true
         bind:
             $shoppingPurchaseFlow: '@eccube.purchase.flow.shopping'
+    Plugin\Komoju42\Service\PendingReservationService:
+        arguments:
+            $shoppingPurchaseFlowFactory: !service_closure '@eccube.purchase.flow.shopping'
     Plugin\Komoju42\Service\KomojuClientFactory:
         public: true
         class: Plugin\Komoju42\Service\KomojuClientFactory

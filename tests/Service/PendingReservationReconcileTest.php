@@ -7,7 +7,6 @@ use Eccube\Entity\Master\OrderStatus;
 use Eccube\Entity\Order;
 use Eccube\Service\PurchaseFlow\Processor\PointProcessor;
 use Eccube\Service\PurchaseFlow\Processor\StockReduceProcessor;
-use Eccube\Service\PurchaseFlow\PurchaseFlow;
 use PHPUnit\Framework\TestCase;
 use Plugin\Komoju42\Entity\KomojuOrder;
 use Plugin\Komoju42\KomojuClient;
@@ -24,6 +23,7 @@ class PendingReservationReconcileTest extends TestCase
     private $attempts = [];
     private $sessions = [];
     private $lastSession;
+    private $pointProcessor;
     private $stockProcessor;
 
     private function attempt(int $id, string $sessionId, int $statusId = OrderStatus::PENDING): KomojuOrder
@@ -82,11 +82,32 @@ class PendingReservationReconcileTest extends TestCase
         $factory->method('create')->willReturn($client);
         $config = $this->createMock(ConfigService::class);
         $config->method('getConfigData')->willReturn(['secret_key' => 'sk_test']);
+        $this->pointProcessor = $this->createMock(PointProcessor::class);
         $this->stockProcessor = $this->createMock(StockReduceProcessor::class);
 
-        return new PendingReservationService($em, $this->createMock(PurchaseFlow::class),
-            $this->createMock(PointProcessor::class), $this->stockProcessor,
+        $shoppingFlow = static function () {
+            throw new \RuntimeException('Shopping validators require an HTTP session');
+        };
+        return new PendingReservationService($em, $shoppingFlow,
+            $this->pointProcessor, $this->stockProcessor,
             $this->createMock(LogService::class), $config, $factory);
+    }
+
+    public function testRestoresStockAndPointsOnceWithoutACustomerSession()
+    {
+        $service = $this->service();
+        $before = new \DateTime();
+        $this->assertSame(['checked' => 0, 'released' => 0, 'failed' => 0], $service->reconcileOpen($before, 1, 1));
+
+        $attempt = $this->attempt(1, 'sess_cancelled');
+        $this->sessions['sess_cancelled'] = ['status' => 'cancelled', 'payment' => null];
+        $this->pointProcessor->expects($this->once())->method('rollback')->with($attempt->getOrder());
+        $this->stockProcessor->expects($this->once())->method('rollback')->with($attempt->getOrder());
+
+        $this->assertSame(['checked' => 1, 'released' => 1, 'failed' => 0], $service->reconcileOpen($before, 1, 1));
+        $this->assertNotNull($attempt->getCanceledAt());
+        $this->assertSame(OrderStatus::CANCEL, $attempt->getOrder()->getOrderStatus()->getId());
+        $this->assertFalse($service->cancel($attempt, $attempt->getOrder()));
     }
 
     public function testReleasesOnlySessionsThatCanNoLongerBePaid()
