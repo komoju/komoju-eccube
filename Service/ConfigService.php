@@ -193,6 +193,17 @@ class ConfigService{
         return !empty($count);
     }
 
+    public function isPaymentUpgradePending(): bool
+    {
+        // An interrupted archive upload can leave new PHP files over the old schema.
+        // Check metadata first: a failed SELECT would abort PostgreSQL's transaction.
+        $schema = $this->entityManager->getConnection()->createSchemaManager();
+        $tables = $schema->listTableNames();
+        return in_array('plg_komoju_multi_pays', $tables, true)
+            || !in_array('plg_komoju_payments', $tables, true)
+            || !isset($schema->listTableColumns('plg_komoju_payments')['visibility_before_disable']);
+    }
+
     public function getAvailablePaymentSetup(): array
     {
         return $this->getPaymentSetup($this->getAvailableMethodSlugs());

@@ -26,6 +26,18 @@ class PaymentReadinessListenerTest extends TestCase
         (new PaymentReadinessListener($configService, $this->plugins((new Plugin())->setEnabled(true))))->onAdminTemplate($event);
     }
 
+    public function testIncompleteUpgradeWarnsWithoutQueryingMissingPaymentTables(): void
+    {
+        $service = $this->createMock(ConfigService::class);
+        $service->method('isPaymentUpgradePending')->willReturn(true);
+        $service->expects($this->never())->method('getPaymentSetup');
+        $event = $this->createMock(TemplateEvent::class);
+        $event->expects($this->once())->method('setParameter')->with('komoju_upgrade_pending', true);
+        $event->expects($this->once())->method('addSnippet')->with('@Komoju42/admin/payment_readiness.twig');
+
+        (new PaymentReadinessListener($service, $this->plugins((new Plugin())->setEnabled(true))))->onAdminTemplate($event);
+    }
+
     /** @dataProvider inactivePlugins */
     public function testNoticeIsNotShownWhenPluginIsDisabledOrUninstalled(?Plugin $plugin)
     {

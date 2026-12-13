@@ -33,6 +33,9 @@ class ConfigController extends AbstractController
      * @Route("/%eccube_admin_route%/Komoju42/config", name="Komoju42_admin_config")
      */
     public function index(Request $request){
+        if ($this->config_service->isPaymentUpgradePending()) {
+            return $this->redirectToRoute('admin_store_plugin');
+        }
         $config_data = $this->config_service->getConfigData();
         $form = $this->createForm(KomojuConfigType::class, $config_data);
         $form->handleRequest($request);
@@ -71,6 +74,9 @@ class ConfigController extends AbstractController
         if (!$this->isCsrfTokenValid('Komoju_config', $token)) {
             return new JsonResponse(['success' => false, 'message' => 'Invalid CSRF token.'], 403);
         }
+        if ($this->config_service->isPaymentUpgradePending()) {
+            return new JsonResponse(['success' => false, 'message' => trans('komoju_payment.admin.config.upgrade_pending')], 503);
+        }
 
         $data = json_decode($request->getContent(), true);
         $secret_key = isset($data['secret_key']) ? $data['secret_key'] : null;
@@ -107,6 +113,9 @@ class ConfigController extends AbstractController
         $token = $request->headers->get('X-CSRF-Token');
         if (!$this->isCsrfTokenValid('Komoju_config', $token)) {
             return new JsonResponse(['success' => false, 'message' => 'Invalid CSRF token.'], 403);
+        }
+        if ($this->config_service->isPaymentUpgradePending()) {
+            return new JsonResponse(['success' => false, 'message' => trans('komoju_payment.admin.config.upgrade_pending')], 503);
         }
 
         $data = json_decode($request->getContent());
@@ -167,6 +176,9 @@ class ConfigController extends AbstractController
         $token = $request->headers->get('X-CSRF-Token');
         if (!$this->isCsrfTokenValid('Komoju_config', $token)) {
             return new JsonResponse(['success' => false, 'complete' => false, 'message' => 'Invalid CSRF token.'], 403);
+        }
+        if ($this->config_service->isPaymentUpgradePending()) {
+            return new JsonResponse(['success' => false, 'complete' => false, 'message' => trans('komoju_payment.admin.config.upgrade_pending')], 503);
         }
 
         try {

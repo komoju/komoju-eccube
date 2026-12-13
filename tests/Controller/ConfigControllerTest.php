@@ -47,6 +47,22 @@ class ConfigControllerTest extends TestCase
         return $controller;
     }
 
+    public function testInterruptedUpgradeRedirectsSettingsAndBlocksStalePosts(): void
+    {
+        $this->configService->method('isPaymentUpgradePending')->willReturn(true);
+        $this->configService->expects($this->never())->method('getConfigData');
+        $this->configService->expects($this->never())->method('resumePaymentMethods');
+        $this->repairService->expects($this->never())->method('repair');
+        $this->controller->method('isCsrfTokenValid')->willReturn(true);
+        $request = new Request([], ['X-CSRF-Token' => 'valid-token'], '{"payment_ids":[11]}');
+        $this->assertSame('/route/admin_store_plugin', $this->controller->index($request)->getTargetUrl());
+        foreach (['syncPaymentMethods', 'resumePaymentMethods', 'repair'] as $action) {
+            $response = $this->controller->$action($request);
+            $this->assertSame(503, $response->getStatusCode());
+            $this->assertSame('komoju_payment.admin.config.upgrade_pending', $response->getData()['message']);
+        }
+    }
+
     /** @dataProvider syncOutcomes */
     public function testSaveRedirectsWithoutRenderingOrRepeatingSync(bool $synced, array $flashes): void
     {

@@ -34,8 +34,9 @@ class PaymentReadinessListener implements EventSubscriberInterface
         if (!$plugin || !$plugin->isEnabled()) {
             return;
         }
-        $setup = $this->configService->getPaymentSetup();
-        if (!$setup['ready']) {
+        $pending = $this->configService->isPaymentUpgradePending();
+        if ($pending || !$this->configService->getPaymentSetup()['ready']) {
+            $event->setParameter('komoju_upgrade_pending', $pending);
             $event->addSnippet('@Komoju42/admin/payment_readiness.twig');
         }
     }
