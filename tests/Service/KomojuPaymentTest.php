@@ -4,6 +4,7 @@ namespace Tests\Komoju42\Service;
 
 use Plugin\Komoju42\Entity\KomojuPay;
 use Plugin\Komoju42\Entity\KomojuOrder;
+use Plugin\Komoju42\Repository\KomojuPayRepository;
 use Plugin\Komoju42\Service\ConfigService;
 use Plugin\Komoju42\Service\LogService;
 use Plugin\Komoju42\Service\KomojuClientFactory;
@@ -60,7 +61,7 @@ class KomojuPaymentTest extends TestCase
             $this->logService,
             $this->router,
             $this->clientFactory,
-            new \Plugin\Komoju42\Service\PendingReservationService($this->entityManager, $this->purchaseFlow,
+            new \Plugin\Komoju42\Service\PendingReservationService($this->entityManager, fn () => $this->purchaseFlow,
                 $this->createMock(\Eccube\Service\PurchaseFlow\Processor\PointProcessor::class),
                 $this->createMock(\Eccube\Service\PurchaseFlow\Processor\StockReduceProcessor::class),
                 $this->logService, $this->configService, $this->clientFactory)
@@ -87,6 +88,27 @@ class KomojuPaymentTest extends TestCase
         return $order;
     }
 
+    private function paymentRepository(Order $order, array $slugs): KomojuPayRepository
+    {
+        $repo = $this->getMockBuilder(KomojuPayRepository::class)
+            ->disableOriginalConstructor()->onlyMethods(['findBy'])->getMock();
+        $methods = array_map(function ($slug) {
+            return (new KomojuPay())->setName($slug);
+        }, $slugs);
+        $repo->method('findBy')->with(['Payment' => $order->getPayment()])->willReturn($methods);
+        return $repo;
+    }
+
+    private function checkoutRepositories(Order $order, array $slugs = ['credit_card'], array $attempts = []): void
+    {
+        $attemptRepo = $this->createMock(StubRepository::class);
+        $attemptRepo->method('findBy')->willReturn($attempts);
+        $this->entityManager->method('getRepository')->willReturnMap([
+            [KomojuPay::class, $this->paymentRepository($order, $slugs)],
+            [KomojuOrder::class, $attemptRepo],
+        ]);
+    }
+
     // --- verify ---
 
     public function testVerifySuccess()
@@ -96,12 +118,7 @@ class KomojuPaymentTest extends TestCase
 
         $this->configService->method('getConfigData')->willReturn(['secret_key' => 'sk_test']);
 
-        $komojuPay = new KomojuPay();
-        $komojuPay->setName('credit_card');
-
-        $repo = $this->createMock(StubRepository::class);
-        $repo->method('findOneBy')->willReturn($komojuPay);
-        $this->entityManager->method('getRepository')->willReturn($repo);
+        $this->checkoutRepositories($order);
 
         $result = $this->payment->verify();
         $this->assertTrue($result->getSuccess());
@@ -146,19 +163,35 @@ class KomojuPaymentTest extends TestCase
         $this->assertNotEmpty($result->getErrors());
     }
 
-    public function testVerifyNoKomojuPay()
+    public function invalidMappingProvider(): array
+    {
+        return [
+            'missing' => [[]],
+            'blank' => [['']],
+            'card first' => [['credit_card', 'paypay']],
+            'paypay first' => [['paypay', 'credit_card']],
+        ];
+    }
+
+    /** @dataProvider invalidMappingProvider */
+    public function testRejectsInvalidMappingBeforeReservingOrOpeningSession(array $slugs)
     {
         $order = $this->makeOrder();
         $this->payment->setOrder($order);
 
         $this->configService->method('getConfigData')->willReturn(['secret_key' => 'sk_test']);
 
-        $repo = $this->createMock(StubRepository::class);
-        $repo->method('findOneBy')->willReturn(null);
-        $this->entityManager->method('getRepository')->willReturn($repo);
+        $this->checkoutRepositories($order, $slugs);
+        $this->purchaseFlow->expects($this->never())->method('prepare');
+        $this->clientFactory->expects($this->never())->method('create');
 
         $result = $this->payment->verify();
         $this->assertFalse($result->getSuccess());
+        $this->assertContains(trans('komoju_payment.shopping.payment_failed'), $result->getErrors());
+
+        $this->expectException(ShoppingException::class);
+        $this->expectExceptionMessage(trans('komoju_payment.shopping.payment_failed'));
+        $this->payment->apply();
     }
 
     public function testVerifyBelowMinimum()
@@ -173,10 +206,7 @@ class KomojuPaymentTest extends TestCase
 
         $this->configService->method('getConfigData')->willReturn(['secret_key' => 'sk_test']);
 
-        $komojuPay = new KomojuPay();
-        $repo = $this->createMock(StubRepository::class);
-        $repo->method('findOneBy')->willReturn($komojuPay);
-        $this->entityManager->method('getRepository')->willReturn($repo);
+        $this->checkoutRepositories($order);
 
         $result = $this->payment->verify();
         $this->assertFalse($result->getSuccess());
@@ -195,10 +225,7 @@ class KomojuPaymentTest extends TestCase
 
         $this->configService->method('getConfigData')->willReturn(['secret_key' => 'sk_test']);
 
-        $komojuPay = new KomojuPay();
-        $repo = $this->createMock(StubRepository::class);
-        $repo->method('findOneBy')->willReturn($komojuPay);
-        $this->entityManager->method('getRepository')->willReturn($repo);
+        $this->checkoutRepositories($order);
 
         $result = $this->payment->verify();
         $this->assertFalse($result->getSuccess());
@@ -217,10 +244,7 @@ class KomojuPaymentTest extends TestCase
 
         $this->configService->method('getConfigData')->willReturn(['secret_key' => 'sk_test']);
 
-        $komojuPay = new KomojuPay();
-        $repo = $this->createMock(StubRepository::class);
-        $repo->method('findOneBy')->willReturn($komojuPay);
-        $this->entityManager->method('getRepository')->willReturn($repo);
+        $this->checkoutRepositories($order);
 
         $result = $this->payment->verify();
         $this->assertTrue($result->getSuccess());
@@ -238,10 +262,7 @@ class KomojuPaymentTest extends TestCase
 
         $this->configService->method('getConfigData')->willReturn(['secret_key' => 'sk_test']);
 
-        $komojuPay = new KomojuPay();
-        $repo = $this->createMock(StubRepository::class);
-        $repo->method('findOneBy')->willReturn($komojuPay);
-        $this->entityManager->method('getRepository')->willReturn($repo);
+        $this->checkoutRepositories($order);
 
         $result = $this->payment->verify();
         $this->assertTrue($result->getSuccess());
@@ -305,12 +326,7 @@ class KomojuPaymentTest extends TestCase
             'order_number_format' => null,
         ]);
 
-        $komojuPay = new KomojuPay();
-        $komojuPay->setName('credit_card');
-
-        $repo = $this->createMock(StubRepository::class);
-        $repo->method('findOneBy')->willReturn($komojuPay);
-        $this->entityManager->method('getRepository')->willReturn($repo);
+        $this->checkoutRepositories($order);
 
         $callbackStates = [];
         $this->router->method('generate')->willReturnCallback(
@@ -366,8 +382,7 @@ class KomojuPaymentTest extends TestCase
         $cart->method('getPreOrderId')->willReturn('checkout-1');
         $cartRepo = $this->createMock(StubRepository::class);
         $cartRepo->method('findOneBy')->with(['pre_order_id' => 'checkout-1'])->willReturn($cart);
-        $paymentRepo = $this->createMock(StubRepository::class);
-        $paymentRepo->method('findOneBy')->willReturn((new KomojuPay())->setName('credit_card'));
+        $paymentRepo = $this->paymentRepository($order, ['credit_card']);
         $attempt = null;
         $attemptRepo = $this->createMock(StubRepository::class);
         $attemptRepo->method('findOneBy')->willReturnCallback(function () use (&$attempt) { return $attempt; });
@@ -412,7 +427,7 @@ class KomojuPaymentTest extends TestCase
         $mailService->expects($this->never())->method('sendOrderMail');
         $controller = new SessionReturnController($this->entityManager, $this->configService, $this->logService,
             $this->purchaseFlow, $this->requestStack, $cartService, $this->clientFactory, $mailService,
-            new \Plugin\Komoju42\Service\PendingReservationService($this->entityManager, $this->purchaseFlow,
+            new \Plugin\Komoju42\Service\PendingReservationService($this->entityManager, fn () => $this->purchaseFlow,
                 $this->createMock(\Eccube\Service\PurchaseFlow\Processor\PointProcessor::class),
                 $this->createMock(\Eccube\Service\PurchaseFlow\Processor\StockReduceProcessor::class),
                 $this->logService, $this->configService, $this->clientFactory));
@@ -446,18 +461,12 @@ class KomojuPaymentTest extends TestCase
             'order_number_format' => null,
         ]);
 
-        $komojuPay = new KomojuPay();
-        $komojuPay->setName('credit_card');
-
         // A previous attempt: pending session, not captured, not cancelled.
         $priorOrder = new KomojuOrder();
         $priorOrder->setOrder($order);
         $priorOrder->setKomojuSessionId('ses_old_1');
 
-        $repo = $this->createMock(StubRepository::class);
-        $repo->method('findOneBy')->willReturn($komojuPay);
-        $repo->method('findBy')->willReturn([$priorOrder]);
-        $this->entityManager->method('getRepository')->willReturn($repo);
+        $this->checkoutRepositories($order, ['credit_card'], [$priorOrder]);
 
         $this->router->method('generate')->willReturn('https://shop.test/return');
 
@@ -489,10 +498,7 @@ class KomojuPaymentTest extends TestCase
         $prior = new KomojuOrder();
         $prior->setOrder($order);
         $prior->setKomojuSessionId('ses_card');
-        $repo = $this->createMock(StubRepository::class);
-        $repo->method('findOneBy')->willReturn(new KomojuPay());
-        $repo->method('findBy')->willReturn([$prior]);
-        $this->entityManager->method('getRepository')->willReturn($repo);
+        $this->checkoutRepositories($order, ['credit_card'], [$prior]);
 
         $client = $this->createMock(KomojuClient::class);
         $client->method('cancelSession')
@@ -522,14 +528,10 @@ class KomojuPaymentTest extends TestCase
             'capture_on' => true,
         ]);
 
-        $pay = new KomojuPay();
         $prior = new KomojuOrder();
         $prior->setOrder($order);
         $prior->setKomojuSessionId('ses_open');
-        $repo = $this->createMock(StubRepository::class);
-        $repo->method('findOneBy')->willReturn($pay);
-        $repo->method('findBy')->willReturn([$prior]);
-        $this->entityManager->method('getRepository')->willReturn($repo);
+        $this->checkoutRepositories($order, ['credit_card'], [$prior]);
 
         $client = $this->createMock(KomojuClient::class);
         $client->expects($this->once())->method('cancelSession')->with('ses_open');
@@ -564,9 +566,6 @@ class KomojuPaymentTest extends TestCase
             'order_number_format' => null,
         ]);
 
-        $komojuPay = new KomojuPay();
-        $komojuPay->setName('credit_card');
-
         $captured = new KomojuOrder();
         $captured->setOrder($order);
         $captured->setKomojuSessionId('ses_captured');
@@ -577,10 +576,7 @@ class KomojuPaymentTest extends TestCase
         $alreadyCancelled->setKomojuSessionId('ses_cancelled');
         $alreadyCancelled->setCanceledAt(new \DateTime());
 
-        $repo = $this->createMock(StubRepository::class);
-        $repo->method('findOneBy')->willReturn($komojuPay);
-        $repo->method('findBy')->willReturn([$captured, $alreadyCancelled]);
-        $this->entityManager->method('getRepository')->willReturn($repo);
+        $this->checkoutRepositories($order, ['credit_card'], [$captured, $alreadyCancelled]);
 
         $this->router->method('generate')->willReturn('https://shop.test/return');
 
@@ -615,6 +611,8 @@ class KomojuPaymentTest extends TestCase
         $this->configService->method('getConfigData')
             ->willThrowException(new \RuntimeException('KOMOJU plugin configuration not found.'));
 
+        $this->checkoutRepositories($order);
+
         // Order must be rolled back to PROCESSING before the exception.
         $this->purchaseFlow->expects($this->once())->method('rollback');
 
@@ -642,12 +640,7 @@ class KomojuPaymentTest extends TestCase
             'order_number_format' => null,
         ]);
 
-        $komojuPay = new KomojuPay();
-        $komojuPay->setName('credit_card');
-
-        $repo = $this->createMock(StubRepository::class);
-        $repo->method('findOneBy')->willReturn($komojuPay);
-        $this->entityManager->method('getRepository')->willReturn($repo);
+        $this->checkoutRepositories($order);
 
         $this->router->method('generate')->willReturn('https://shop.test/return');
 
@@ -680,11 +673,7 @@ class KomojuPaymentTest extends TestCase
             'order_number_format' => null,
         ]);
 
-        $komojuPay = new KomojuPay();
-        $komojuPay->setName('credit_card');
-        $repo = $this->createMock(StubRepository::class);
-        $repo->method('findOneBy')->willReturn($komojuPay);
-        $this->entityManager->method('getRepository')->willReturn($repo);
+        $this->checkoutRepositories($order);
         $this->router->method('generate')->willReturn('https://shop.test/return');
 
         $client = $this->createMock(KomojuClient::class);
@@ -723,12 +712,7 @@ class KomojuPaymentTest extends TestCase
             'secret_key' => 'sk_test',
             'capture_on' => true,
         ]);
-        $komojuPay = new KomojuPay();
-        $komojuPay->setName('credit_card');
-
-        $repo = $this->createMock(StubRepository::class);
-        $repo->method('findOneBy')->willReturn($komojuPay);
-        $this->entityManager->method('getRepository')->willReturn($repo);
+        $this->checkoutRepositories($order);
         $this->router->method('generate')->willReturn('https://shop.test/return');
         $client = $this->createMock(KomojuClient::class);
         $client->method('createSession')->willReturn(['id' => 'ses_missing_url']);
@@ -760,12 +744,7 @@ class KomojuPaymentTest extends TestCase
             'order_number_format' => null,
         ]);
 
-        $komojuPay = new KomojuPay();
-        $komojuPay->setName('konbini');
-
-        $repo = $this->createMock(StubRepository::class);
-        $repo->method('findOneBy')->willReturn($komojuPay);
-        $this->entityManager->method('getRepository')->willReturn($repo);
+        $this->checkoutRepositories($order, ['konbini']);
 
         $this->router->method('generate')->willReturn('https://shop.test/return');
 
@@ -793,12 +772,7 @@ class KomojuPaymentTest extends TestCase
             'order_number_format' => null,
         ]);
 
-        $komojuPay = new KomojuPay();
-        $komojuPay->setName('paypay');
-
-        $repo = $this->createMock(StubRepository::class);
-        $repo->method('findOneBy')->willReturn($komojuPay);
-        $this->entityManager->method('getRepository')->willReturn($repo);
+        $this->checkoutRepositories($order, ['paypay', 'paypay']);
 
         $this->router->method('generate')->willReturn('https://shop.test/return');
 
@@ -839,12 +813,7 @@ class KomojuPaymentTest extends TestCase
             'order_number_format' => 'SHOP-{order_no}',
         ]);
 
-        $komojuPay = new KomojuPay();
-        $komojuPay->setName('credit_card');
-
-        $repo = $this->createMock(StubRepository::class);
-        $repo->method('findOneBy')->willReturn($komojuPay);
-        $this->entityManager->method('getRepository')->willReturn($repo);
+        $this->checkoutRepositories($order);
 
         $this->router->method('generate')->willReturn('https://shop.test/return');
 
@@ -876,12 +845,7 @@ class KomojuPaymentTest extends TestCase
             'order_number_format' => null,
         ]);
 
-        $komojuPay = new KomojuPay();
-        $komojuPay->setName('credit_card');
-
-        $repo = $this->createMock(StubRepository::class);
-        $repo->method('findOneBy')->willReturn($komojuPay);
-        $this->entityManager->method('getRepository')->willReturn($repo);
+        $this->checkoutRepositories($order);
 
         $this->router->method('generate')->willReturn('https://shop.test/return');
 
@@ -916,13 +880,7 @@ class KomojuPaymentTest extends TestCase
             'order_number_format' => null,
         ]);
 
-        $komojuPay = new KomojuPay();
-        $komojuPay->setName('paypay');
-
-        $repo = $this->createMock(StubRepository::class);
-        $repo->method('findOneBy')->willReturn($komojuPay);
-        $repo->method('count')->willReturn(0);
-        $this->entityManager->method('getRepository')->willReturn($repo);
+        $this->checkoutRepositories($order, ['paypay']);
         $this->router->method('generate')->willReturn('https://shop.test/return');
 
         $client = $this->createMock(KomojuClient::class);
@@ -954,13 +912,7 @@ class KomojuPaymentTest extends TestCase
             'order_number_format' => null,
         ]);
 
-        $komojuPay = new KomojuPay();
-        $komojuPay->setName('paypay');
-
-        $repo = $this->createMock(StubRepository::class);
-        $repo->method('findOneBy')->willReturn($komojuPay);
-        $repo->method('count')->willReturn(1); // one previous attempt
-        $this->entityManager->method('getRepository')->willReturn($repo);
+        $this->checkoutRepositories($order, ['paypay']);
         $this->router->method('generate')->willReturn('https://shop.test/return');
 
         $client = $this->createMock(KomojuClient::class);
@@ -994,13 +946,7 @@ class KomojuPaymentTest extends TestCase
             'order_number_format' => null,
         ]);
 
-        $komojuPay = new KomojuPay();
-        $komojuPay->setName('paypay');
-
-        $repo = $this->createMock(StubRepository::class);
-        $repo->method('findOneBy')->willReturn($komojuPay);
-        $repo->method('count')->willReturn(3); // three previous attempts
-        $this->entityManager->method('getRepository')->willReturn($repo);
+        $this->checkoutRepositories($order, ['paypay']);
         $this->router->method('generate')->willReturn('https://shop.test/return');
 
         $client = $this->createMock(KomojuClient::class);
@@ -1039,13 +985,7 @@ class KomojuPaymentTest extends TestCase
             'order_number_format' => 'SHOP-{order_no}',
         ]);
 
-        $komojuPay = new KomojuPay();
-        $komojuPay->setName('paypay');
-
-        $repo = $this->createMock(StubRepository::class);
-        $repo->method('findOneBy')->willReturn($komojuPay);
-        $repo->method('count')->willReturn(1); // one previous attempt -> retry
-        $this->entityManager->method('getRepository')->willReturn($repo);
+        $this->checkoutRepositories($order, ['paypay']);
         $this->router->method('generate')->willReturn('https://shop.test/return');
 
         $client = $this->createMock(KomojuClient::class);
@@ -1078,13 +1018,7 @@ class KomojuPaymentTest extends TestCase
             'order_number_format' => null,
         ]);
 
-        $komojuPay = new KomojuPay();
-        $komojuPay->setName('paypay');
-
-        $repo = $this->createMock(StubRepository::class);
-        $repo->method('findOneBy')->willReturn($komojuPay);
-        $repo->method('count')->willReturn(0);
-        $this->entityManager->method('getRepository')->willReturn($repo);
+        $this->checkoutRepositories($order, ['paypay']);
         $this->router->method('generate')->willReturn('https://shop.test/return');
 
         $client = $this->createMock(KomojuClient::class);

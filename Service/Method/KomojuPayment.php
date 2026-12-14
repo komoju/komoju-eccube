@@ -106,10 +106,7 @@ class KomojuPayment implements PaymentMethodInterface{
             return $result;
         }
 
-        $selectedPayment = $this->Order->getPayment();
-        $komojuPay = $this->entityManager->getRepository(KomojuPay::class)
-            ->findOneBy(['Payment' => $selectedPayment]);
-        if(!$komojuPay){
+        if(!$this->selectedMethod()){
             $result->setSuccess(false);
             $result->setErrors([trans('komoju_payment.shopping.payment_failed')]);
             return $result;
@@ -144,6 +141,11 @@ class KomojuPayment implements PaymentMethodInterface{
         if(!$currentStatus || $currentStatus->getId() != OrderStatus::PROCESSING){
             throw new ShoppingException(trans('komoju_payment.shopping.payment_pending'));
         }
+        $komojuPay = $this->selectedMethod();
+        if(!$komojuPay){
+            throw new ShoppingException(trans('komoju_payment.shopping.payment_failed'));
+        }
+
         // Set order status to pending
         $OrderStatus = $this->order_status_repo->find(OrderStatus::PENDING);
         $this->Order->setOrderStatus($OrderStatus);
@@ -170,10 +172,6 @@ class KomojuPayment implements PaymentMethodInterface{
             $currency_code = "JPY";
         }
 
-        $selectedPayment = $this->Order->getPayment();
-        $komojuPay = $this->entityManager->getRepository(KomojuPay::class)
-            ->findOneBy(['Payment' => $selectedPayment]);
-        $enabled_methods = $komojuPay ? [$komojuPay->getName()] : [];
         $currentRequest = $this->requestStack->getCurrentRequest();
         $locale = ($currentRequest ? $currentRequest->getLocale() : null) ?: 'ja';
 
@@ -188,7 +186,7 @@ class KomojuPayment implements PaymentMethodInterface{
             'return_url' => $return_url,
             'cancel_url' => $cancel_url,
             'default_locale' => $locale,
-            'payment_types' => $enabled_methods,
+            'payment_types' => [$komojuPay->getName()],
             // external_order_num goes inside payment_data and must be unique
             // per session (KOMOJU returns 422 if reused).
             'payment_data' => [
@@ -272,6 +270,11 @@ class KomojuPayment implements PaymentMethodInterface{
      */
     public function setOrder(Order $order){
         $this->Order = $order;
+    }
+
+    private function selectedMethod(): ?KomojuPay{
+        $payment = $this->Order->getPayment();
+        return $payment ? $this->entityManager->getRepository(KomojuPay::class)->findByPayment($payment) : null;
     }
 
     /**

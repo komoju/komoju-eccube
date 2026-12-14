@@ -3,46 +3,14 @@
 namespace Plugin\Komoju42;
 
 use Doctrine\DBAL\Connection;
-use Eccube\Entity\Payment;
-use Eccube\Entity\MailTemplate;
 use Eccube\Plugin\AbstractPluginManager;
 use Psr\Container\ContainerInterface;
 use Plugin\Komoju42\Entity\KomojuConfig;
-use Plugin\Komoju42\Entity\KomojuPay;
 use Plugin\Komoju42\Service\ConfigService;
 use Plugin\Komoju42\Service\RepairService;
-use Plugin\Komoju42\Service\Method\KomojuPayment;
 use Eccube\Common\EccubeConfig;
 
 class PluginManager extends AbstractPluginManager{
-
-    /**
-     * Default KOMOJU payment methods seeded on first install.
-     *
-     * IDs are intentionally NOT specified here. Hard-coding ids (1..N) is
-     * fragile because:
-     *   - a previous install may have already populated plg_komoju_payments
-     *     with those ids and different slugs (e.g. after a sync against the
-     *     KOMOJU API returned a renamed method), and
-     *   - on a re-install where the table is empty, the schema's id column
-     *     still uses GeneratedValue(strategy="NONE") inherited from
-     *     AbstractMasterEntity, so we must compute the id ourselves — but we
-     *     do it once, in PluginManager::nextPayId(), with a fresh MAX(id)+1
-     *     read after each persist, instead of relying on literal magic numbers.
-     */
-    const DEFAULT_METHODS = [
-        ['name' => 'credit_card',   'disp_name' => 'クレジットカード', 'sort_no' => 1],
-        ['name' => 'konbini',       'disp_name' => 'コンビニ決済',     'sort_no' => 2],
-        ['name' => 'bank_transfer', 'disp_name' => '銀行振込',         'sort_no' => 3],
-        ['name' => 'pay_easy',      'disp_name' => 'ペイジー',         'sort_no' => 4],
-        ['name' => 'web_money',     'disp_name' => 'ウェブマネー',     'sort_no' => 5],
-        ['name' => 'bit_cash',      'disp_name' => 'ビットキャッシュ', 'sort_no' => 6],
-        ['name' => 'net_cash',      'disp_name' => 'NET CASH',         'sort_no' => 7],
-        ['name' => 'japan_mobile',  'disp_name' => 'キャリア決済',     'sort_no' => 8],
-        ['name' => 'paypay',        'disp_name' => 'PayPay',           'sort_no' => 9],
-        ['name' => 'linepay',       'disp_name' => 'LINE Pay',         'sort_no' => 10],
-        ['name' => 'merpay',        'disp_name' => 'メルペイ',         'sort_no' => 11],
-    ];
 
     /**
      * Tables this plugin must be able to read/write during enable().
@@ -71,63 +39,10 @@ class PluginManager extends AbstractPluginManager{
             if(\method_exists($this, 'migration')){
                 $this->migration($entityManager->getConnection(), $meta['code']);
             }
-            $this->registerMethods($container);
-            $this->getConfigService($container)->createPaymentsForKomojuPays();
         }catch(\Exception $e){
             log_error('KOMOJU plugin update failed: ' . $e->getMessage());
             throw $e;
         }
-    }
-
-    /**
-     * 支払方法を登録
-     *
-     * @param ContainerInterface $container
-     */
-    protected function registerMethods(ContainerInterface $container){
-        $entityManager = $container->get('doctrine.orm.entity_manager');
-        $method_repo = $entityManager->getRepository(KomojuPay::class);
-        foreach(self::DEFAULT_METHODS as $method_data){
-            $komoju_pay = $method_repo->findOneBy(['name' => $method_data['name']]);
-            if($komoju_pay){
-                continue;
-            }
-            $komoju_pay = new KomojuPay;
-            // KomojuPay inherits GeneratedValue(strategy="NONE") from
-            // AbstractMasterEntity, so we must assign the id ourselves. We
-            // compute MAX(id)+1 fresh per row; this is single-threaded by
-            // construction (registerMethods runs only inside the plugin
-            // install/enable lifecycle, never concurrently with itself).
-            $komoju_pay->setId(self::nextPayId($entityManager));
-            $komoju_pay->setName($method_data['name']);
-            $komoju_pay->setDispName($method_data['disp_name']);
-            $komoju_pay->setSortNo($method_data['sort_no']);
-            $komoju_pay->setEnabled(true);
-            $entityManager->persist($komoju_pay);
-            $entityManager->flush();
-        }
-    }
-
-    /**
-     * Return the next available KomojuPay id (MAX(id) + 1, or 1 if empty).
-     *
-     * KomojuPay extends Eccube\Entity\Master\AbstractMasterEntity which uses
-     * Doctrine GeneratedValue(strategy="NONE"); the database does NOT
-     * auto-assign ids, so the caller must provide one before persist().
-     *
-     * Centralising the computation here removes the two former duplicates
-     * (hard-coded 1..11 in registerMethods, MAX(id)+1 inline in
-     * ConfigService::syncPaymentMethods) and gives one place to upgrade if
-     * we later switch to a real IDENTITY column.
-     */
-    public static function nextPayId(\Doctrine\ORM\EntityManagerInterface $em): int
-    {
-        $max = $em->createQueryBuilder()
-            ->select('MAX(p.id)')
-            ->from(KomojuPay::class, 'p')
-            ->getQuery()
-            ->getSingleScalarResult();
-        return ((int)$max) + 1;
     }
 
     public function enable(array $meta, ContainerInterface $container){
@@ -138,9 +53,7 @@ class PluginManager extends AbstractPluginManager{
         $this->validateEnvironment($container);
 
         $this->createConfig($container);
-        $this->registerMethods($container);
-        $this->insertMailTemplate($container);
-        $this->getConfigService($container)->createPaymentsForKomojuPays();
+        $this->getConfigService($container)->enablePlugin();
 
         // NOTE: backup/restore of historical KOMOJU data after an
         // uninstall/reinstall is now an opt-in action triggered from the plugin
@@ -156,14 +69,7 @@ class PluginManager extends AbstractPluginManager{
     }
 
     public function disable(array $meta, ContainerInterface $container){
-        $entityManager = $container->get('doctrine.orm.entity_manager');
-        $paymentRepository = $entityManager->getRepository(Payment::class);
-        $payments = $paymentRepository->findBy(['method_class' => KomojuPayment::class]);
-        foreach($payments as $Payment){
-            $Payment->setVisible(false);
-            $entityManager->persist($Payment);
-        }
-        $entityManager->flush();
+        $this->getConfigService($container)->disablePlugin();
     }
 
     public function uninstall(array $meta, ContainerInterface $container){
@@ -203,20 +109,6 @@ class PluginManager extends AbstractPluginManager{
                 . '. Run schema update before enabling the plugin.'
             );
         }
-    }
-
-    protected function insertMailTemplate(ContainerInterface $container){
-        $entityManager = $container->get('doctrine.orm.entity_manager');
-        $template = $entityManager->getRepository(MailTemplate::class)->findOneBy(["name" => "KOMOJU Refund Notification"]);
-        if($template){
-            return;
-        }
-        $item = new MailTemplate();
-        $item->setName("KOMOJU Refund Notification");
-        $item->setFileName('Komoju42/Resource/template/mail/refund_redirect.twig');
-        $item->setMailSubject(trans('komoju_payment.mail.refund_subject'));
-        $entityManager->persist($item);
-        $entityManager->flush();
     }
 
     private function createConfig(ContainerInterface $container){

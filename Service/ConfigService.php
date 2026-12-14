@@ -5,7 +5,6 @@ namespace Plugin\Komoju42\Service;
 use Doctrine\ORM\EntityManagerInterface;
 use Eccube\Repository\PaymentRepository;
 use Eccube\Entity\Payment;
-use Eccube\Entity\Delivery;
 use Eccube\Entity\MailTemplate;
 use Eccube\Entity\PaymentOption;
 use Eccube\Common\EccubeConfig;
@@ -13,6 +12,7 @@ use Plugin\Komoju42\Entity\KomojuPay;
 use Plugin\Komoju42\Entity\KomojuConfig;
 use Plugin\Komoju42\Entity\KomojuLog;
 use Plugin\Komoju42\Service\Method\KomojuPayment;
+use Plugin\Komoju42\Exception\PaymentAvailabilityException;
 use Plugin\Komoju42\Service\KomojuClientFactory;
 
 class ConfigService{
@@ -30,12 +30,37 @@ class ConfigService{
 
     public function enablePlugin(){
         $this->insertMailTemplate();
-        $this->createPaymentsForKomojuPays();
+        foreach($this->entityManager->getRepository(KomojuPay::class)->findBy([]) as $pay){
+            $visible = $pay->getVisibilityBeforeDisable();
+            if($visible === null){
+                continue;
+            }
+            $Payment = $pay->getPayment();
+            if($Payment && $Payment->getMethodClass() === KomojuPayment::class){
+                $Payment->setVisible($visible);
+                $this->entityManager->persist($Payment);
+            }
+            $pay->setVisibilityBeforeDisable(null);
+            $this->entityManager->persist($pay);
+        }
+        $this->entityManager->flush();
     }
 
     public function disablePlugin(){
+        // Snapshot only the payments we are about to hide, including false values.
         $paymentRepository = $this->entityManager->getRepository(Payment::class);
         $payments = $paymentRepository->findBy(['method_class' => KomojuPayment::class]);
+        $visibility = [];
+        foreach($payments as $Payment){
+            $visibility[$Payment->getId()] = $Payment->isVisible();
+        }
+        foreach($this->entityManager->getRepository(KomojuPay::class)->findBy([]) as $pay){
+            $id = $pay->getPaymentId();
+            if($id !== null && isset($visibility[$id]) && $pay->getVisibilityBeforeDisable() === null){
+                $pay->setVisibilityBeforeDisable($visibility[$id]);
+                $this->entityManager->persist($pay);
+            }
+        }
         foreach($payments as $Payment){
             $Payment->setVisible(false);
             $this->entityManager->persist($Payment);
@@ -43,7 +68,7 @@ class ConfigService{
         $this->entityManager->flush();
     }
 
-    public function saveConfig($config_data){
+    public function saveConfig($config_data): bool{
         $config_repo = $this->entityManager->getRepository(KomojuConfig::class);
         $config = $config_repo->get();
         if(empty($config)){
@@ -72,39 +97,51 @@ class ConfigService{
         $this->entityManager->persist($config);
         $this->entityManager->flush();
 
-        $this->syncPaymentMethods($config_data['secret_key']);
+        return $this->syncPaymentMethods($config_data['secret_key']);
     }
+
     public function syncPaymentMethods($api_key){
-        if(empty($api_key)){
+        if(!is_string($api_key) || $api_key === ''){
             return false;
         }
-
-        $client = $this->client_factory->create($api_key);
-        $response = $client->getPaymentMethods();
-
-        if($client->getStatusCode() !== 200 || empty($response)){
+        try {
+            $methods = $this->fetchPaymentMethods($api_key);
+        } catch (PaymentAvailabilityException $e) {
             return false;
         }
-
-        $methods = isset($response['data']) ? $response['data'] : $response;
-        if(!is_array($methods)){
+        // Empty availability is valid for recovery, never an instruction to delete everything.
+        if (!$methods) {
             return false;
         }
-
-        $komoju_pay_repo = $this->entityManager->getRepository(KomojuPay::class);
-        $all_existing = $komoju_pay_repo->findBy([]);
+        $names = [];
+        foreach ($methods as $slug => $method) {
+            $name = !empty($method['name_ja']) ? $method['name_ja'] : ($method['name_en'] ?? null);
+            if (!is_string($name) || trim($name) === '') {
+                return false;
+            }
+            $names[$slug] = $name;
+        }
 
         $existing_by_name = [];
-        foreach($all_existing as $pay){
+        $linked = [];
+        foreach ($this->entityManager->getRepository(KomojuPay::class)->findBy([]) as $pay) {
+            $id = $pay->getPaymentId();
+            $payment = $pay->getPayment();
+            if ($payment && $payment->getMethodClass() !== KomojuPayment::class) {
+                return false;
+            }
+            // Retiring one alias would remove the delivery options of the other.
+            if (isset($existing_by_name[$pay->getName()]) || ($id !== null && isset($linked[$id]))) {
+                return false;
+            }
+            if ($id !== null) {
+                $linked[$id] = true;
+            }
             $existing_by_name[$pay->getName()] = $pay;
         }
 
-        $api_slugs = [];
         $sort_no = 1;
-        foreach($methods as $method){
-            $slug = $method['type_slug'];
-            $api_slugs[] = $slug;
-            $disp_name = !empty($method['name_ja']) ? $method['name_ja'] : $method['name_en'];
+        foreach($names as $slug => $disp_name){
 
             if(isset($existing_by_name[$slug])){
                 $pay = $existing_by_name[$slug];
@@ -112,12 +149,15 @@ class ConfigService{
                 $pay->setSortNo($sort_no);
                 $this->entityManager->persist($pay);
             }else{
-                // KomojuPay inherits GeneratedValue(strategy="NONE") from
-                // AbstractMasterEntity — the DB does not auto-assign ids —
-                // so we must compute one. Delegated to PluginManager::nextPayId
-                // so this lives in exactly one place.
+                // AbstractMasterEntity does not generate ids. Flush each new row
+                // before allocating the next id.
+                $maxId = $this->entityManager->createQueryBuilder()
+                    ->select('MAX(p.id)')
+                    ->from(KomojuPay::class, 'p')
+                    ->getQuery()
+                    ->getSingleScalarResult();
                 $pay = new KomojuPay();
-                $pay->setId(\Plugin\Komoju42\PluginManager::nextPayId($this->entityManager));
+                $pay->setId(((int)$maxId) + 1);
                 $pay->setName($slug);
                 $pay->setDispName($disp_name);
                 $pay->setSortNo($sort_no);
@@ -129,7 +169,7 @@ class ConfigService{
         }
 
         foreach($existing_by_name as $name => $pay){
-            if(!in_array($name, $api_slugs)){
+            if(!isset($names[$name])){
                 $Payment = $pay->getPayment();
                 if($Payment){
                     $pay->setPayment(null);
@@ -152,6 +192,180 @@ class ConfigService{
         $count = $komoju_pay_repo->findBy([]);
         return !empty($count);
     }
+
+    public function isPaymentUpgradePending(): bool
+    {
+        // An interrupted archive upload can leave new PHP files over the old schema.
+        // Check metadata first: a failed SELECT would abort PostgreSQL's transaction.
+        $schema = $this->entityManager->getConnection()->createSchemaManager();
+        $tables = $schema->listTableNames();
+        return in_array('plg_komoju_multi_pays', $tables, true)
+            || !in_array('plg_komoju_payments', $tables, true)
+            || !isset($schema->listTableColumns('plg_komoju_payments')['visibility_before_disable']);
+    }
+
+    public function getAvailablePaymentSetup(): array
+    {
+        return $this->getPaymentSetup($this->getAvailableMethodSlugs());
+    }
+
+    private function getAvailableMethodSlugs(): array
+    {
+        $config = $this->getConfigData();
+        if (empty($config['secret_key'])) {
+            throw new PaymentAvailabilityException('komoju_payment.admin.config.resume.credentials_required');
+        }
+
+        return array_keys($this->fetchPaymentMethods($config['secret_key']));
+    }
+
+    /** @return array<string, array> Validated methods keyed by their unique slug. */
+    private function fetchPaymentMethods(string $apiKey): array
+    {
+        try {
+            $client = $this->client_factory->create($apiKey);
+            $response = $client->getPaymentMethods();
+        } catch (\Exception $e) {
+            throw new PaymentAvailabilityException('komoju_payment.admin.config.resume.check_failed', 0, $e);
+        }
+        if ($client->getStatusCode() !== 200 || !is_array($response)) {
+            throw new PaymentAvailabilityException('komoju_payment.admin.config.resume.check_failed');
+        }
+        $methods = array_key_exists('data', $response) ? $response['data'] : $response;
+        if (!is_array($methods)) {
+            throw new PaymentAvailabilityException('komoju_payment.admin.config.resume.check_failed');
+        }
+        $bySlug = [];
+        foreach ($methods as $index => $method) {
+            $slug = $method['type_slug'] ?? null;
+            if ($index !== count($bySlug) || !is_string($slug) || $slug === ''
+                || trim($slug) !== $slug || isset($bySlug[$slug])) {
+                throw new PaymentAvailabilityException('komoju_payment.admin.config.resume.check_failed');
+            }
+            $bySlug[$slug] = $method;
+        }
+
+        return $bySlug;
+    }
+
+    public function getPaymentSetup(?array $availableSlugs = null): array
+    {
+        if ($availableSlugs === []) {
+            return ['methods' => [], 'ready' => false];
+        }
+        $availabilityFilter = '';
+        $params = [KomojuPayment::class];
+        if ($availableSlugs !== null) {
+            $availabilityFilter = ' AND kp.name IN (' . implode(', ', array_fill(0, count($availableSlugs), '?')) . ')';
+            $params = array_merge($params, $availableSlugs);
+        }
+        // A delivery may repeat, but checkout cannot choose between conflicting slugs.
+        $rows = $this->entityManager->getConnection()->fetchAllAssociative(
+            'SELECT p.id, p.payment_method AS name,
+                    CASE WHEN p.visible = true THEN 1 ELSE 0 END AS visible,
+                    CASE WHEN EXISTS (
+                        SELECT 1 FROM dtb_payment_option po
+                        INNER JOIN dtb_delivery d ON d.id = po.delivery_id
+                        WHERE po.payment_id = p.id AND d.visible = true
+                    ) THEN 1 ELSE 0 END AS has_delivery
+             FROM dtb_payment p
+             WHERE p.method_class = ?
+               AND EXISTS (
+                   SELECT 1 FROM plg_komoju_payments kp
+                   WHERE kp.payment_id = p.id' . $availabilityFilter . '
+                     AND NOT EXISTS (
+                         SELECT 1 FROM plg_komoju_payments other
+                         WHERE other.payment_id = p.id AND other.name <> kp.name
+                     )
+               )
+             ORDER BY p.sort_no DESC, p.id ASC',
+            $params
+        );
+
+        $methods = [];
+        $ready = false;
+        foreach ($rows as $row) {
+            $visible = (bool) $row['visible'];
+            $hasDelivery = (bool) $row['has_delivery'];
+            $methods[] = [
+                'id' => (int) $row['id'],
+                'name' => (string) $row['name'],
+                'visible' => $visible,
+                'has_delivery' => $hasDelivery,
+            ];
+            $ready = $ready || ($visible && $hasDelivery);
+        }
+
+        return ['methods' => $methods, 'ready' => $ready];
+    }
+
+    public function resumePaymentMethods(array $paymentIds): array
+    {
+        if (!$paymentIds) {
+            throw new \InvalidArgumentException('Select at least one KOMOJU payment method.');
+        }
+        $selectedIds = [];
+        foreach ($paymentIds as $id) {
+            if (!is_int($id) || $id <= 0) {
+                throw new \InvalidArgumentException('Payment IDs must be positive integers.');
+            }
+            $selectedIds[$id] = true;
+        }
+
+        // Recheck the saved credentials on every submission, before any writes.
+        $availableSlugs = $this->getAvailableMethodSlugs();
+        $available = array_fill_keys($availableSlugs, true);
+        $connection = $this->entityManager->getConnection();
+        $connection->beginTransaction();
+        try {
+            // Fetch the payments with their mappings so validation and mutation
+            // do not issue one query per selected method.
+            $pays = $this->entityManager->createQueryBuilder()
+                ->select('kp', 'p')
+                ->from(KomojuPay::class, 'kp')
+                ->innerJoin('kp.Payment', 'p')
+                ->where('p.id IN (:payment_ids)')
+                ->andWhere('p.method_class = :method_class')
+                ->setParameter('payment_ids', array_keys($selectedIds))
+                ->setParameter('method_class', KomojuPayment::class)
+                ->getQuery()
+                ->getResult();
+
+            $foundIds = [];
+            foreach ($pays as $pay) {
+                $id = $pay->getPayment()->getId();
+                $slug = $pay->getName();
+                if (!isset($available[$slug]) || (isset($foundIds[$id]) && $foundIds[$id] !== $slug)) {
+                    throw new \InvalidArgumentException('Unavailable or ambiguous KOMOJU payment method.');
+                }
+                $foundIds[$id] = $slug;
+            }
+            if (count($foundIds) !== count($selectedIds)) {
+                throw new \InvalidArgumentException('The selection contains an unavailable KOMOJU payment method.');
+            }
+
+            foreach ($pays as $pay) {
+                $pay->getPayment()->setVisible(true);
+                // An explicit shop choice supersedes only this method's pending
+                // lifecycle snapshot; otherwise a later enable could hide it.
+                $pay->setVisibilityBeforeDisable(null);
+            }
+            $this->entityManager->flush();
+            $setup = $this->getPaymentSetup($availableSlugs);
+            $connection->commit();
+
+            return $setup;
+        } catch (\Throwable $e) {
+            if ($connection->isTransactionActive()) {
+                $connection->rollBack();
+            }
+            // Discard managed changes after a failed flush/commit rather than
+            // allowing a later flush in this request to reapply them.
+            $this->entityManager->clear();
+            throw $e;
+        }
+    }
+
     public function getConfigData($Order = null){
         $komoju_config_repo = $this->entityManager->getRepository(KomojuConfig::class);
         $config = $komoju_config_repo->getConfigByOrder($Order);
@@ -164,10 +378,6 @@ class ConfigService{
 
         foreach($all_komoju_pays as $komoju_pay){
             if($komoju_pay->getPayment()){
-                $Payment = $komoju_pay->getPayment();
-                $Payment->setMethod($komoju_pay->getDispName());
-                $Payment->setVisible($komoju_pay->isEnabled());
-                $this->entityManager->persist($Payment);
                 continue;
             }
 
@@ -177,7 +387,7 @@ class ConfigService{
             $Payment = new Payment();
             $Payment->setCharge(0);
             $Payment->setSortNo($sortNo);
-            $Payment->setVisible($komoju_pay->isEnabled());
+            $Payment->setVisible(false);
             $Payment->setMethod($komoju_pay->getDispName());
             $Payment->setMethodClass(KomojuPayment::class);
             $this->entityManager->persist($Payment);
@@ -186,32 +396,10 @@ class ConfigService{
             $komoju_pay->setPayment($Payment);
             $this->entityManager->persist($komoju_pay);
             $this->entityManager->flush();
-
-            $this->linkPaymentToDeliveries($Payment);
         }
         $this->entityManager->flush();
 
         $this->cleanupOrphanedPayments();
-    }
-
-    protected function linkPaymentToDeliveries(Payment $Payment){
-        $deliveries = $this->entityManager->getRepository(Delivery::class)->findBy(['visible' => true]);
-        foreach($deliveries as $Delivery){
-            $exists = $this->entityManager->getRepository(PaymentOption::class)->findOneBy([
-                'payment_id' => $Payment->getId(),
-                'delivery_id' => $Delivery->getId(),
-            ]);
-            if(!$exists){
-                $option = new PaymentOption();
-                $option->setPayment($Payment);
-                $option->setPaymentId($Payment->getId());
-                $option->setDelivery($Delivery);
-                $option->setDeliveryId($Delivery->getId());
-                $Delivery->addPaymentOption($option);
-                $this->entityManager->persist($option);
-            }
-        }
-        $this->entityManager->flush();
     }
 
     protected function removePaymentOptions(Payment $Payment){
@@ -236,95 +424,21 @@ class ConfigService{
         }
     }
 
-    private function getLinkedPaymentIds(){
-        $linked = [];
-        foreach($this->entityManager->getRepository(KomojuPay::class)->findBy([]) as $kp){
-            if($kp->getPayment()){
-                $linked[$kp->getPayment()->getId()] = true;
-            }
-        }
-        return $linked;
-    }
-
     protected function cleanupOrphanedPayments(){
-        $paymentRepository = $this->entityManager->getRepository(Payment::class);
-        $linkedPaymentIds = $this->getLinkedPaymentIds();
-
-        // Build reverse lookup: Payment ID → KomojuPay.name (stable slug)
-        $slugByPaymentId = [];
-        foreach($this->entityManager->getRepository(KomojuPay::class)->findBy([]) as $kp){
-            if($kp->getPayment()){
-                $slugByPaymentId[$kp->getPayment()->getId()] = $kp->getName();
+        $linked = [];
+        foreach ($this->entityManager->getRepository(KomojuPay::class)->findBy([]) as $pay) {
+            if ($pay->getPaymentId() !== null) {
+                $linked[$pay->getPaymentId()] = true;
             }
         }
 
-        // Categorize all KOMOJU payments as active or orphaned (scalars only)
-        $activeIdBySlug = [];
-        $orphans = [];
-        foreach($paymentRepository->findBy(['method_class' => KomojuPayment::class]) as $Payment){
-            $slug = isset($slugByPaymentId[$Payment->getId()]) ? $slugByPaymentId[$Payment->getId()] : $Payment->getMethod();
-            if(isset($linkedPaymentIds[$Payment->getId()])){
-                $activeIdBySlug[$slug] = $Payment->getId();
-            }else{
-                $orphans[] = ['id' => $Payment->getId(), 'slug' => $slug];
-            }
-        }
-
-        // Phase 1: Migrate orphans that have an active equivalent (pure DQL, no entity state).
-        //
-        // NOTE: do NOT wrap each orphan in beginTransaction()/commit()/rollBack().
-        // EC-CUBE's PluginService already opens an outer transaction around the
-        // enable/disable/save flows that call this method, so a nested
-        // beginTransaction() in DBAL just increments a refcount without issuing
-        // a real SAVEPOINT. On PostgreSQL, if any inner query fails the outer
-        // transaction is left in an aborted state and a subsequent rollBack()
-        // here only decrements the counter — every later query in the request,
-        // including EC-CUBE's own PluginRepository::findAllEnabled() inside
-        // regenerateProxy(), then fails with SQLSTATE 25P02. We let exceptions
-        // bubble up so the outer transaction can be rolled back cleanly by the
-        // caller.
-        foreach($orphans as $orphan){
-            $activeId = isset($activeIdBySlug[$orphan['slug']]) ? $activeIdBySlug[$orphan['slug']] : null;
-            if(!$activeId){
-                continue;
-            }
-            $this->entityManager->getConnection()->executeStatement(
-                'UPDATE dtb_order SET payment_id = ? WHERE payment_id = ?',
-                [$activeId, $orphan['id']]
-            );
-            $Payment = $paymentRepository->find($orphan['id']);
-            if($Payment){
-                $this->retirePayment($Payment);
-            }
-        }
-        $this->entityManager->flush();
-
-        // Phase 2: Handle remaining orphans (no active equivalent) using DQL
-        // Re-query linked IDs from DB to get fresh state after Phase 1 DQL deletes
-        $linkedIds = $this->entityManager->createQueryBuilder()
-            ->select('IDENTITY(kp.Payment)')
-            ->from(KomojuPay::class, 'kp')
-            ->where('kp.Payment IS NOT NULL')
-            ->getQuery()
-            ->getSingleColumnResult();
-        $linkedIdSet = array_flip($linkedIds);
-
-        $remainingPayments = $this->entityManager->createQueryBuilder()
-            ->select('p.id')
-            ->from(Payment::class, 'p')
-            ->where('p.method_class = :mc')
-            ->setParameter('mc', KomojuPayment::class)
-            ->getQuery()
-            ->getArrayResult();
-
-        foreach($remainingPayments as $row){
-            $pid = $row['id'];
-            if(isset($linkedIdSet[$pid])){
-                continue;
-            }
-            $Payment = $paymentRepository->find($pid);
-            if($Payment){
-                $this->retirePayment($Payment);
+        // A shop-editable display name cannot establish a historical slug.
+        // Leave orders on the retired payment until repair has a backup mapping.
+        $payments = $this->entityManager->getRepository(Payment::class)
+            ->findBy(['method_class' => KomojuPayment::class]);
+        foreach ($payments as $payment) {
+            if (!isset($linked[$payment->getId()]) && $payment->getMethodClass() === KomojuPayment::class) {
+                $this->retirePayment($payment);
             }
         }
         $this->entityManager->flush();

@@ -36,6 +36,13 @@ class KomojuPay extends \Eccube\Entity\Master\AbstractMasterEntity{
     private $enabled;
 
     /**
+     * @var bool|null
+     *
+     * @ORM\Column(name="visibility_before_disable", type="boolean", nullable=true)
+     */
+    private $visibility_before_disable;
+
+    /**
      * @var int|null
      *
      * @ORM\Column(name="payment_id", type="integer", nullable=true, options={"unsigned":true})
@@ -57,6 +64,13 @@ class KomojuPay extends \Eccube\Entity\Master\AbstractMasterEntity{
         $this->enabled = $enabled;
         return $this;
     }
+    public function getVisibilityBeforeDisable(): ?bool{
+        return $this->visibility_before_disable;
+    }
+    public function setVisibilityBeforeDisable(?bool $visible){
+        $this->visibility_before_disable = $visible;
+        return $this;
+    }
     public function getDispName(){
         return $this->disp_name;
     }
@@ -68,6 +82,9 @@ class KomojuPay extends \Eccube\Entity\Master\AbstractMasterEntity{
         return $this->payment_id;
     }
     public function setPaymentId($payment_id){
+        if($payment_id === null || $this->payment_id !== $payment_id){
+            $this->visibility_before_disable = null;
+        }
         $this->payment_id = $payment_id;
         return $this;
     }
@@ -75,6 +92,9 @@ class KomojuPay extends \Eccube\Entity\Master\AbstractMasterEntity{
         return $this->Payment;
     }
     public function setPayment($Payment){
+        if($Payment === null || $this->Payment !== $Payment){
+            $this->visibility_before_disable = null;
+        }
         $this->Payment = $Payment;
         $this->payment_id = $Payment ? $Payment->getId() : null;
         return $this;

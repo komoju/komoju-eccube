@@ -25,7 +25,7 @@ class PendingReservationServiceTest extends TestCase
     {
         return new PendingReservationService(
             $this->createMock(EntityManagerInterface::class),
-            $this->createMock(PurchaseFlow::class),
+            fn () => $this->createMock(PurchaseFlow::class),
             $this->createMock(PointProcessor::class),
             $this->createMock(StockReduceProcessor::class),
             $this->createMock(LogService::class),

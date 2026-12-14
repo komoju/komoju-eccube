@@ -4,6 +4,9 @@ services:
         autoconfigure: true
         bind:
             $shoppingPurchaseFlow: '@eccube.purchase.flow.shopping'
+    Plugin\Komoju42\Service\PendingReservationService:
+        arguments:
+            $shoppingPurchaseFlowFactory: !service_closure '@eccube.purchase.flow.shopping'
     Plugin\Komoju42\Service\KomojuClientFactory:
         public: true
         class: Plugin\Komoju42\Service\KomojuClientFactory
@@ -63,14 +66,16 @@ services:
     Plugin\Komoju42\EventListener\PendingCheckoutListener:
         class: Plugin\Komoju42\EventListener\PendingCheckoutListener
 
+    Plugin\Komoju42\EventListener\PaymentReadinessListener:
+        class: Plugin\Komoju42\EventListener\PaymentReadinessListener
+
     Plugin\Komoju42\EventListener\SqliteBusyTimeoutListener:
         tags:
             - { name: doctrine.middleware }
 
-    Plugin\Komoju42\Doctrine\EventSubscriber\OrderEventSubscriber:
-        class: Plugin\Komoju42\Doctrine\EventSubscriber\OrderEventSubscriber
-        tags:
-            - { name: doctrine.event_listener, event: postUpdate }
+    # EC-CUBE registers Doctrine subscribers automatically. An extra listener
+    # tag would dispatch the same cancellation twice on EC-CUBE 4.2.
+    Plugin\Komoju42\Doctrine\EventSubscriber\OrderEventSubscriber: ~
     Plugin\Komoju42\Service\Method\KomojuPayment:
         public: true
         class: Plugin\Komoju42\Service\Method\KomojuPayment

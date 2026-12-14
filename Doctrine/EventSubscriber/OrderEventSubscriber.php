@@ -2,6 +2,7 @@
 
 namespace Plugin\Komoju42\Doctrine\EventSubscriber;
 
+use Doctrine\Common\EventSubscriber;
 use Doctrine\ORM\Event\PostUpdateEventArgs;
 use Doctrine\ORM\EntityManagerInterface;
 use Eccube\Entity\Order;
@@ -9,9 +10,9 @@ use Eccube\Entity\Master\OrderStatus;
 use Plugin\Komoju42\Service\Method\KomojuPayment;
 use Plugin\Komoju42\Service\KomojuService;
 
-// Registered as doctrine.event_listener (not doctrine.event_subscriber) in
-// services.yaml so Symfony doctrine-bridge 6.3+ does not emit a deprecation.
-class OrderEventSubscriber
+// The redirect after an archive upload can still run the 1.2/1.3.0 container,
+// which requires a Doctrine subscriber before it can even load the admin user.
+class OrderEventSubscriber implements EventSubscriber
 {
     protected $komoju_service;
     protected $entityManager;
@@ -19,6 +20,11 @@ class OrderEventSubscriber
     public function __construct(EntityManagerInterface $entityManager, KomojuService $komojuService){
         $this->entityManager = $entityManager;
         $this->komoju_service = $komojuService;
+    }
+
+    public function getSubscribedEvents(): array
+    {
+        return ['postUpdate'];
     }
 
     public function postUpdate(PostUpdateEventArgs $args){
