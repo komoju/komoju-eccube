@@ -91,6 +91,22 @@ class ConfigControllerTest extends TestCase
         ];
     }
 
+    public function testReadyCheckoutSkipsRecoveryLookupEvenWithHiddenMethods(): void
+    {
+        $this->prepareSettingsPage();
+        $setup = ['methods' => [
+            ['id' => 11, 'name' => 'PayPay', 'visible' => true, 'has_delivery' => true],
+            ['id' => 12, 'name' => 'Shop card', 'visible' => false, 'has_delivery' => true],
+        ], 'ready' => true];
+        $this->configService->method('getPaymentSetup')->willReturn($setup);
+        $this->configService->expects($this->never())->method('getAvailablePaymentSetup');
+
+        $response = $this->controller->index(new Request());
+
+        $this->assertTrue($response->getData()['payment_setup']['ready']);
+        $this->assertNull($response->getData()['resume_error']);
+    }
+
     /** @dataProvider availabilityErrors */
     public function testSettingsFailureNeverFallsBackToUnverifiedChoices(string $message): void
     {
@@ -98,20 +114,21 @@ class ConfigControllerTest extends TestCase
         $this->configService->method('getAvailablePaymentSetup')
             ->willThrowException(new PaymentAvailabilityException($message));
         $this->configService->method('getPaymentSetup')->willReturn([
-            'methods' => [['id' => 11, 'name' => 'Unverified card', 'visible' => true, 'has_delivery' => true]],
-            'ready' => true,
+            'methods' => [['id' => 11, 'name' => 'Unverified card', 'visible' => true, 'has_delivery' => false]],
+            'ready' => false,
         ]);
 
         $response = $this->controller->index(new Request());
 
-        $this->assertSame(['methods' => [], 'ready' => true, 'show_resume' => false], $response->getData()['payment_setup']);
+        $this->assertSame(['methods' => [], 'ready' => false], $response->getData()['payment_setup']);
         $this->assertSame($message, $response->getData()['resume_error']);
     }
 
     public function testSettingsPageUsesVerifiedChoices(): void
     {
         $this->prepareSettingsPage();
-        $setup = ['methods' => [['id' => 11, 'name' => 'Shop card', 'visible' => false, 'has_delivery' => true]], 'ready' => false, 'show_resume' => true];
+        $setup = ['methods' => [['id' => 11, 'name' => 'Shop card', 'visible' => false, 'has_delivery' => true]], 'ready' => false];
+        $this->configService->method('getPaymentSetup')->willReturn(['methods' => [], 'ready' => false]);
         $this->configService->method('getAvailablePaymentSetup')->willReturn($setup);
 
         $response = $this->controller->index(new Request());

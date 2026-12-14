@@ -251,7 +251,7 @@ class ConfigService{
     public function getPaymentSetup(?array $availableSlugs = null): array
     {
         if ($availableSlugs === []) {
-            return ['methods' => [], 'ready' => false, 'show_resume' => true];
+            return ['methods' => [], 'ready' => false];
         }
         $availabilityFilter = '';
         $params = [KomojuPayment::class];
@@ -284,7 +284,6 @@ class ConfigService{
 
         $methods = [];
         $ready = false;
-        $hasHidden = false;
         foreach ($rows as $row) {
             $visible = (bool) $row['visible'];
             $hasDelivery = (bool) $row['has_delivery'];
@@ -295,10 +294,9 @@ class ConfigService{
                 'has_delivery' => $hasDelivery,
             ];
             $ready = $ready || ($visible && $hasDelivery);
-            $hasHidden = $hasHidden || !$visible;
         }
 
-        return ['methods' => $methods, 'ready' => $ready, 'show_resume' => !$ready || $hasHidden];
+        return ['methods' => $methods, 'ready' => $ready];
     }
 
     public function resumePaymentMethods(array $paymentIds): array

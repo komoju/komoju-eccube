@@ -77,7 +77,7 @@
             <div class="c-contentsArea__primaryCol">
                 <div class="c-primaryCol">
 
-                    {% if payment_setup.show_resume %}
+                    {% if not payment_setup.ready %}
                         {% include '@Komoju42/admin/_payment_resume.twig' %}
                     {% endif %}
 

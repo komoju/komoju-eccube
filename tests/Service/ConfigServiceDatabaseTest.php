@@ -91,7 +91,7 @@ class ConfigServiceDatabaseTest extends TestCase
             ['id' => 10, 'name' => 'Shop card', 'visible' => false, 'has_delivery' => true],
             ['id' => 11, 'name' => 'Shop konbini', 'visible' => false, 'has_delivery' => false],
             ['id' => 12, 'name' => 'Shop wallet', 'visible' => false, 'has_delivery' => false],
-        ], 'ready' => false, 'show_resume' => true], $this->service->getPaymentSetup());
+        ], 'ready' => false], $this->service->getPaymentSetup());
         $this->assertSame($before, $this->databaseState());
         $this->assertSame([], $this->apiKeys, 'Dashboard readiness must not contact KOMOJU.');
     }
@@ -107,7 +107,6 @@ class ConfigServiceDatabaseTest extends TestCase
         $setup = $this->service->getPaymentSetup();
 
         $this->assertSame($expected, $setup['ready']);
-        $this->assertTrue($setup['show_resume'], 'The hidden card must remain recoverable.');
         $this->assertSame($paymentVisible, $setup['methods'][1]['visible']);
         $this->assertSame($deliveryVisible, $setup['methods'][1]['has_delivery']);
     }
@@ -148,7 +147,7 @@ class ConfigServiceDatabaseTest extends TestCase
     {
         $this->db->exec('DELETE FROM plg_komoju_payments WHERE payment_id IN (10, 11, 12)');
 
-        $this->assertSame(['methods' => [], 'ready' => false, 'show_resume' => true], $this->service->getPaymentSetup());
+        $this->assertSame(['methods' => [], 'ready' => false], $this->service->getPaymentSetup());
     }
 
     /** @dataProvider availableResponses */
@@ -193,7 +192,7 @@ class ConfigServiceDatabaseTest extends TestCase
         $this->apiResponse = [['type_slug' => 'credit_card']];
         $before = $this->databaseState();
         $this->assertFalse($this->service->getPaymentSetup()['ready']);
-        $this->assertSame(['methods' => [], 'ready' => false, 'show_resume' => true], $this->service->getAvailablePaymentSetup());
+        $this->assertSame(['methods' => [], 'ready' => false], $this->service->getAvailablePaymentSetup());
         $this->assertSame($before, $this->databaseState());
     }
 
@@ -290,7 +289,7 @@ class ConfigServiceDatabaseTest extends TestCase
         $this->assertSame(['methods' => [
             ['id' => 10, 'name' => 'Shop card', 'visible' => true, 'has_delivery' => true],
             ['id' => 11, 'name' => 'Shop konbini', 'visible' => true, 'has_delivery' => false],
-        ], 'ready' => true, 'show_resume' => false], $setup);
+        ], 'ready' => true], $setup);
         $this->assertSame([10, 11, 12], array_column($this->service->getPaymentSetup()['methods'], 'id'));
         $after = $this->databaseState();
         $this->assertSame($before['dtb_delivery'], $after['dtb_delivery']);

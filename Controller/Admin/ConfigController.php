@@ -49,12 +49,14 @@ class ConfigController extends AbstractController
         $komoju_pay_repo = $this->entityManager->getRepository(KomojuPay::class);
 
         $resumeError = null;
-        try {
-            $paymentSetup = $this->config_service->getAvailablePaymentSetup();
-        } catch (PaymentAvailabilityException $e) {
-            $ready = $this->config_service->getPaymentSetup()['ready'];
-            $paymentSetup = ['methods' => [], 'ready' => $ready, 'show_resume' => !$ready];
-            $resumeError = $e->getMessage();
+        $paymentSetup = $this->config_service->getPaymentSetup();
+        if (!$paymentSetup['ready']) {
+            try {
+                $paymentSetup = $this->config_service->getAvailablePaymentSetup();
+            } catch (PaymentAvailabilityException $e) {
+                $paymentSetup['methods'] = [];
+                $resumeError = $e->getMessage();
+            }
         }
 
         return $this->render('@Komoju42/admin/komoju_config.twig', [
