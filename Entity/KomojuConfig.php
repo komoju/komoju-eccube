@@ -84,6 +84,13 @@ class KomojuConfig
      */
     private $order_number_format = self::DEFAULT_ORDER_NUMBER_FORMAT;
 
+    // Checkpointed directly through DBAL, independently of admin settings and order rollbacks.
+    /** @ORM\Column(name="reconcile_cursor", type="integer", options={"unsigned":true, "default":0}) */
+    private $reconcile_cursor = 0;
+
+    /** @ORM\Column(name="reconcile_upper_id", type="integer", options={"unsigned":true, "default":0}) */
+    private $reconcile_upper_id = 0;
+
     public function getWebhookSecret(){
         return $this->webhook_secret;
     }

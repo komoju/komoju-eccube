@@ -242,7 +242,8 @@ class RepairService
             return false;
         }
 
-        unset($backup['id']);
+        // Restored attempts receive new IDs; a previous installation's cursor no longer applies.
+        unset($backup['id'], $backup['reconcile_cursor'], $backup['reconcile_upper_id']);
 
         $filtered = array_intersect_key($backup, $this->getTableColumns($conn, 'plg_komoju_config'));
         if (empty($filtered)) {

@@ -34,7 +34,7 @@ class HttpClient{
     public function getStatusCode(){
         return $this->last_status_code;
     }
-    private function initCurl($url){
+    private function initCurl($url, ?int $timeoutMs = null){
         $ch = \curl_init();
         \curl_setopt($ch, CURLOPT_USERPWD, $this->username . ":" . $this->password);
         \curl_setopt($ch, CURLOPT_HTTPAUTH, CURLAUTH_BASIC);
@@ -46,7 +46,9 @@ class HttpClient{
         \curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, $this->isSSL() ? 2 : 0);
         \curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, $this->isSSL());
         \curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 10);
-        \curl_setopt($ch, CURLOPT_TIMEOUT, 30);
+        // A shorter reconciliation budget may cap the request. Zero disables cURL's timeout.
+        $timeout = 30000;
+        \curl_setopt($ch, CURLOPT_TIMEOUT_MS, $timeoutMs === null ? $timeout : max(1, min($timeout, $timeoutMs)));
         return $ch;
     }
     private function decodeResponse($body){
@@ -56,14 +58,14 @@ class HttpClient{
         }
         return $resp;
     }
-    public function get($url, $data = null){
+    public function get($url, $data = null, ?int $timeoutMs = null){
         if($data){
             $query = \http_build_query($data);
             $tar_url = $this->base_url . $url . "?" . $query;
         }else{
             $tar_url = $this->base_url . $url;
         }
-        $this->curl_hdl = $this->initCurl($tar_url);
+        $this->curl_hdl = $this->initCurl($tar_url, $timeoutMs);
 
         $response = \curl_exec($this->curl_hdl);
         if (!$response) {
