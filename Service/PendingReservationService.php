@@ -52,14 +52,19 @@ class PendingReservationService
     /** Authoritative session state from KOMOJU, using the order's shop credentials. */
     public function sessionFor($Order, string $sessionId): array
     {
+        return $this->fetchSession($this->sessionClient($Order), $sessionId);
+    }
+
+    private function sessionClient($Order)
+    {
         $config = $this->config_service->getConfigData($Order);
-        return $this->fetchSession($this->client_factory->create($config['secret_key']), $sessionId);
+        return $this->client_factory->create($config['secret_key']);
     }
 
     /** Fetch a session, throwing unless KOMOJU returned this exact session. */
-    public function fetchSession($komojuClient, string $sessionId): array
+    public function fetchSession($komojuClient, string $sessionId, ?int $timeoutMs = null): array
     {
-        $session = $komojuClient->getSession($sessionId);
+        $session = $komojuClient->getSession($sessionId, $timeoutMs);
         if ($komojuClient->getStatusCode() != 200 || !is_array($session)
             || (isset($session['id']) && $session['id'] !== $sessionId)) {
             throw new \RuntimeException('KOMOJU session lookup failed: code=' . $komojuClient->getStatusCode());
@@ -172,41 +177,93 @@ class PendingReservationService
      * closes a session, so a customer still paying is never interrupted. One lookup
      * failing does not stop the run; each record is visited at most once per run.
      *
-     * @return array{checked: int, released: int, failed: int}
+     * @return array|null Null if another worker already owns the sweep.
      */
-    public function reconcileOpen(\DateTimeInterface $createdBefore, int $batchSize, int $max): array
+    public function reconcileOpen(\DateTimeInterface $createdBefore, int $batchSize, int $max, int $maxRuntime = 50): ?array
     {
-        $result = ['checked' => 0, 'released' => 0, 'failed' => 0];
-        $afterId = 0;
-        while ($result['checked'] < $max) {
-            $batch = $this->entityManager->getRepository(KomojuOrder::class)
-                ->findOpenPendingAttempts($afterId, min($batchSize, $max - $result['checked']), $createdBefore);
-            if (empty($batch)) {
-                break;
-            }
+        $deadline = $this->now() + $maxRuntime;
+        $state = new ReconciliationState($this->entityManager->getConnection());
+        if (!$state->acquire()) {
+            return null;
+        }
+        try {
+            return $this->runSweep($state, $createdBefore, $batchSize, $max, $deadline);
+        } finally {
+            $state->release();
+        }
+    }
+
+    protected function now(): float
+    {
+        return hrtime(true) / 1e9;
+    }
+
+    private function runSweep(ReconciliationState $state, \DateTimeInterface $createdBefore, int $batchSize, int $max, float $deadline): array
+    {
+        [$cursor, $upperId] = $state->load();
+        $repo = $this->entityManager->getRepository(KomojuOrder::class);
+        $result = ['checked' => 0, 'released' => 0, 'failed' => 0, 'held' => 0, 'expired_pending' => 0, 'skipped' => 0];
+        do {
+            $size = min($batchSize, $max - $result['checked']);
+            // One lookahead distinguishes an exact-limit finish from a backlog.
+            $batch = $repo->findOpenPendingAttempts($cursor, $upperId, $size + 1, $createdBefore);
+            $visited = 0;
             foreach ($batch as $attempt) {
-                $afterId = (int) $attempt->getId();
-                $result['checked']++;
-                $Order = $attempt->getOrder();
+                if ($visited === $size || $deadline - $this->now() < 0.001) {
+                    break;
+                }
                 try {
-                    if (!$this->isOpen($attempt, $Order)) {
-                        continue;
-                    }
-                    $session = $this->sessionFor($Order, (string) $attempt->getKomojuSessionId());
-                    if ($this->isReleasable($session) && $this->cancel($attempt, $Order)) {
-                        $result['released']++;
-                        $this->log_service->writeLog("reconcile", $Order->getId(), "payment not completed; released by reconciliation: stock and points restored (session_id=" . $attempt->getKomojuSessionId() . ")", true);
+                    $outcome = $this->checkAttempt($attempt, $deadline);
+                    if ($outcome === null) {
+                        break;
                     }
                 } catch (\Throwable $e) {
-                    $result['failed']++;
+                    $outcome = 'failed';
                     log_error($e);
-                    $this->log_service->writeLog("reconcile", $Order->getId(), "failed: " . $e->getMessage());
-                    // A failed transaction clears the EntityManager; reload from the cursor.
-                    continue 2;
+                    $this->log_service->writeLog('reconcile', $attempt->getOrder()->getId(), 'failed: ' . $e->getMessage());
+                }
+                $cursor = (int) $attempt->getId();
+                ++$visited;
+                ++$result['checked'];
+                ++$result[$outcome];
+                // Reload detached attempts after a rollback, not after every HTTP error.
+                if ($outcome === 'failed' && !$this->entityManager->contains($attempt)) {
+                    break;
                 }
             }
-        }
+            $more = $visited < count($batch);
+            $state->checkpoint($more ? $cursor : 0, $more ? $upperId : 0);
+        } while ($more && $result['checked'] < $max && $deadline - $this->now() >= 0.001);
+
+        $result['held'] += $result['expired_pending'];
+        $result['cursor'] = $more ? $cursor : 0;
+        $result['upper_id'] = $upperId;
+        $result['stop_reason'] = !$more ? 'complete' : ($result['checked'] >= $max ? 'limit' : 'runtime');
         return $result;
+    }
+
+    /** Null means the budget expired during preparation: do not checkpoint this attempt. */
+    private function checkAttempt(KomojuOrder $attempt, float $deadline): ?string
+    {
+        $Order = $attempt->getOrder();
+        if (!$this->isOpen($attempt, $Order)) {
+            return 'skipped';
+        }
+        $client = $this->sessionClient($Order);
+        $remainingMs = (int) (($deadline - $this->now()) * 1000);
+        if ($remainingMs < 1) {
+            return null;
+        }
+        $session = $this->fetchSession($client, (string) $attempt->getKomojuSessionId(), $remainingMs);
+        if (!$this->isReleasable($session)) {
+            return ($session['expired'] ?? false) === true && ($session['payment']['status'] ?? null) === 'pending'
+                ? 'expired_pending' : 'held';
+        }
+        if (!$this->cancel($attempt, $Order)) {
+            return 'skipped';
+        }
+        $this->log_service->writeLog('reconcile', $Order->getId(), 'payment not completed; released by reconciliation: stock and points restored (session_id=' . $attempt->getKomojuSessionId() . ')', true);
+        return 'released';
     }
 
     /** The order is still 決済処理中 and this unsettled KOMOJU attempt holds its reservation. */

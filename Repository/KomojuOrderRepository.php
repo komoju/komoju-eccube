@@ -15,21 +15,25 @@ class KomojuOrderRepository extends AbstractRepository{
     }    
 
     /**
-     * Unsettled session attempts of 決済処理中 orders created before $createdBefore,
-     * in id order after $afterId, so a batch run cannot revisit one record.
+     * Only the latest attempt can hold the reservation, even if its replacement
+     * is too young, already settled, or beyond this sweep's upper bound.
      *
      * @return KomojuOrder[]
      */
-    public function findOpenPendingAttempts(int $afterId, int $limit, \DateTimeInterface $createdBefore): array{
+    public function findOpenPendingAttempts(int $afterId, int $upperId, int $limit, \DateTimeInterface $createdBefore): array{
         return $this->createQueryBuilder('ko')
             ->innerJoin('ko.Order', 'o')
-            ->where('ko.id > :afterId')
-            ->andWhere('ko.komoju_session_id IS NOT NULL')
+            ->addSelect('o')
+            ->where('ko.id > :afterId AND ko.id <= :upperId')
+            ->andWhere("ko.komoju_session_id <> ''")
+            ->andWhere('NOT EXISTS (SELECT newer.id FROM ' . KomojuOrder::class . ' newer
+                WHERE newer.Order = ko.Order AND newer.id > ko.id)')
             ->andWhere('ko.canceled_at IS NULL')
             ->andWhere('ko.captured_at IS NULL')
             ->andWhere('ko.created_at < :createdBefore')
             ->andWhere('IDENTITY(o.OrderStatus) = :pending')
             ->setParameter('afterId', $afterId)
+            ->setParameter('upperId', $upperId)
             ->setParameter('createdBefore', $createdBefore)
             ->setParameter('pending', OrderStatus::PENDING)
             ->orderBy('ko.id', 'ASC')

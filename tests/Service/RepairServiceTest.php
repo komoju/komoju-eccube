@@ -386,7 +386,7 @@ class RepairServiceTest extends TestCase
         $state = (object) [
             'backups' => [
                 RepairService::BACKUP_ORDER_TABLE => [['id' => 7, 'order_id' => 42, 'komoju_session_id' => 'sess_backup']],
-                RepairService::BACKUP_CONFIG_TABLE => [['id' => 1, 'secret_key' => 'sk_backup']],
+                RepairService::BACKUP_CONFIG_TABLE => [['id' => 1, 'secret_key' => 'sk_backup', 'reconcile_cursor' => 6, 'reconcile_upper_id' => 8]],
                 RepairService::BACKUP_PAYMENTS_TABLE => $oldMappings,
             ],
             'mappings' => $newMappings,
@@ -403,7 +403,7 @@ class RepairServiceTest extends TestCase
         $this->sm->method('listTableColumns')->willReturnCallback(function ($table) {
             return $table === 'plg_komoju_order'
                 ? ['id' => null, 'order_id' => null, 'komoju_session_id' => null]
-                : ['id' => null, 'secret_key' => null];
+                : ['id' => null, 'secret_key' => null, 'reconcile_cursor' => null, 'reconcile_upper_id' => null];
         });
         $this->conn->method('fetchAllAssociative')->willReturnCallback(function ($sql) use ($state) {
             foreach ($state->backups as $table => $rows) {
@@ -508,6 +508,8 @@ class RepairServiceTest extends TestCase
         ], $service->repair());
         $this->assertSame('sess_backup', $state->orderData[42]['komoju_session_id']);
         $this->assertSame('sk_backup', $state->config['secret_key']);
+        $this->assertArrayNotHasKey('reconcile_cursor', $state->config);
+        $this->assertArrayNotHasKey('reconcile_upper_id', $state->config);
         $this->assertSame([42 => 50], $state->orders);
         $this->assertSame([50 => true], $state->payments);
         $this->assertSame([50 => true], $state->options);

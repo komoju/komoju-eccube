@@ -46,9 +46,9 @@ class KomojuClient{
         $this->api_obj = new Sessions($this->secret_key);
         return $this->api_obj->create($data);
     }
-    public function getSession($session_id){
+    public function getSession($session_id, ?int $timeoutMs = null){
         $this->api_obj = new Sessions($this->secret_key);
-        return $this->api_obj->getOne($session_id);
+        return $this->api_obj->getOne($session_id, $timeoutMs);
     }
     public function cancelSession($session_id){
         $this->api_obj = new Sessions($this->secret_key);

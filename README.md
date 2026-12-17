@@ -105,7 +105,17 @@ KOMOJU sends no notification when a customer leaves a session without paying and
 * * * * * cd /path/to/ec-cube && php bin/console komoju:payments:reconcile >> var/log/komoju_reconcile.log 2>&1
 ```
 
-It only reads KOMOJU and never cancels a session. It cancels a 決済処理中 order older than `--min-age` minutes (default 10) only when KOMOJU shows nothing on its session can be paid, checking at most `--limit` orders (default 500) per run. It prints `checked`, `released`, and `failed` counts and exits 1 when any lookup failed; failed orders are retried on the next run. Without the schedule, abandoned orders keep their stock until a shop releases them: the KOMOJU section of the admin order page shows **KOMOJU決済を取消して在庫を戻す**, which cancels the KOMOJU session and applies the same rules (no payment that can complete: restore stock and points and cancel the order; payment in flight: wait for the cancellation webhook; completed payment: change nothing).
+The command only reads KOMOJU. It never cancels a session. It checks the latest attempt on each 決済処理中 order once the attempt is older than `--min-age` minutes (default 10). It cancels the order and restores stock and points only when nothing on the session can still be paid.
+
+Each sweep starts with a fixed highest attempt ID (`upper_id`). Each run checks at most `--limit` attempts (default 500) in batches of `--batch` (default 50). The `--max-runtime` budget (default 50 seconds) limits session requests; database work and any release already in progress can finish after the deadline. No cron changes are required.
+
+- `stop_reason=limit` or `runtime`: `has_more=yes`. The next run resumes after `cursor`, including after a failed lookup. Progress is saved after each batch; an interrupted batch can be checked again.
+- `stop_reason=complete`: the cursor resets. The next run starts a new sweep, including new attempts and retries of previously held or failed attempts. `checked=500` alone does not indicate a backlog.
+- `stop_reason=locked`: another worker is running. This invocation does nothing and exits successfully.
+
+`checked` includes `released`, `held`, `skipped` (no longer eligible) and `failed` (lookup or release error, exit code 1). `expired_pending` is the subset of `held` where the session expired but the payment still reports `pending`. This can be an in-flight payment or a failure hidden by API compatibility settings. If this persists, contact KOMOJU support rather than manually adding stock. Use `duration` and cursor progress to monitor capacity.
+
+Without the schedule, abandoned orders keep their stock until a shop releases them: the KOMOJU section of the admin order page shows **KOMOJU決済を取消して在庫を戻す**, which cancels the KOMOJU session and applies the same rules (no payment that can complete: restore stock and points and cancel the order; payment in flight: wait for the cancellation webhook; completed payment: change nothing).
 
 ## Development
 
